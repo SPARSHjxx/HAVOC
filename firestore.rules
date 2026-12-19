@@ -1,0 +1,274 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 260 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwnerUid(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function cafeDoc(cafeId) {
+      return get(/databases/$(database)/documents/cafes/$(cafeId));
+    }
+
+    function isCafeOwner(cafeId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/cafes/$(cafeId))
+        && cafeDoc(cafeId).data.ownerId == request.auth.uid;
+    }
+
+    function isValidUserPayload(data) {
+      return data.id is string && data.id == request.auth.uid
+        && data.name is string && data.name.size() <= 120
+        && data.email is string && data.email.size() <= 200
+        && data.role in ['player', 'owner', 'staff']
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 20))
+        && (!('cafeId' in data) || (data.cafeId is string && data.cafeId.size() <= 128))
+        && (!('roleConfirmed' in data) || data.roleConfirmed is bool);
+    }
+
+    function isValidCafePayload(data) {
+      return data.id is string && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.isPublished is bool;
+    }
+
+    function isValidBookingPayload(data) {
+      return data.id is string && isValidId(data.id)
+        && data.cafeId is string && isValidId(data.cafeId)
+        && data.customerName is string && data.customerName.size() <= 120
+        && data.status in ['pending_payment', 'confirmed', 'rejected', 'arrived', 'completed', 'no_show', 'cancelled', 'refunded'];
+    }
+
+    function isValidSlotHoldPayload(data) {
+      return data.id is string && isValidId(data.id)
+        && data.cafeId is string && isValidId(data.cafeId)
+        && data.date is string && data.date.size() <= 20
+        && data.stationIds is list && data.stationIds.size() <= 20
+        && data.status in ['pending_payment', 'confirmed', 'rejected', 'arrived', 'completed', 'no_show', 'cancelled', 'refunded'];
+    }
+
+    function isValidCustomerPayload(data) {
+      return data.id is string && isValidId(data.id)
+        && data.cafeId is string && isValidId(data.cafeId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.visits is number && data.visits >= 0
+        && data.totalSpend is number && data.totalSpend >= 0
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 20))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 200));
+    }
+
+    function isValidReviewPayload(data) {
+      return data.id is string && isValidId(data.id)
+        && data.cafeId is string && isValidId(data.cafeId)
+        && data.userId is string && data.userId.size() <= 128
+        && data.rating is number && data.rating >= 1 && data.rating <= 5
+        && data.comment is string && data.comment.size() <= 1000;
+    }
+
+    // --- Users (Strict PII Isolation: ONLY own profile) ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwnerUid(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwnerUid(userId)
+        && isValidUserPayload(request.resource.data);
+      allow update: if isValidId(userId)
+        && isOwnerUid(userId)
+        && isValidUserPayload(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && (!('roleConfirmed' in resource.data) || resource.data.roleConfirmed != true || request.resource.data.role == resource.data.role);
+      allow delete: if isValidId(userId) && isOwnerUid(userId);
+    }
+
+    // --- Cafes & Per-Cafe Subcollections ---
+    match /cafes/{cafeId} {
+      allow get: if isValidId(cafeId) && (resource.data.isPublished == true || (isSignedIn() && resource.data.ownerId == request.auth.uid));
+      allow list: if resource.data.isPublished == true || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow create: if isValidId(cafeId) && isSignedIn() && isValidCafePayload(request.resource.data);
+      allow update: if isValidId(cafeId)
+        && isSignedIn()
+        && resource.data.ownerId == request.auth.uid
+        && isValidCafePayload(request.resource.data)
+        && request.resource.data.ownerId == resource.data.ownerId;
+      allow delete: if isValidId(cafeId) && isSignedIn() && resource.data.ownerId == request.auth.uid;
+
+      // Public catalog subcollections (readable publicly, writable ONLY by cafe owner)
+      match /stations/{stationId} {
+        allow get, list: if true;
+        allow create, update, delete: if isValidId(stationId) && isCafeOwner(cafeId);
+      }
+
+      match /menuItems/{itemId} {
+        allow get, list: if true;
+        allow create, update, delete: if isValidId(itemId) && isCafeOwner(cafeId);
+      }
+
+      match /offers/{offerId} {
+        allow get, list: if true;
+        allow create, update, delete: if isValidId(offerId) && isCafeOwner(cafeId);
+      }
+
+      match /announcements/{annId} {
+        allow get, list: if true;
+        allow create, update, delete: if isValidId(annId) && isCafeOwner(cafeId);
+      }
+
+      // Non-PII public slot availability holds
+      match /slotHolds/{holdId} {
+        allow get, list: if true;
+        allow create, update: if isValidId(holdId) && isSignedIn()
+          && isValidSlotHoldPayload(request.resource.data)
+          && request.resource.data.cafeId == cafeId
+          && request.resource.data.id == holdId;
+        allow delete: if isValidId(holdId) && isCafeOwner(cafeId);
+      }
+
+      // Non-PII public follower refs so follower counts are always accurate from saved records
+      match /followerRefs/{userId} {
+        allow get, list: if true;
+        allow create, update: if isValidId(userId) && isOwnerUid(userId)
+          && request.resource.data.cafeId == cafeId
+          && request.resource.data.userId == request.auth.uid;
+        allow delete: if isValidId(userId) && (isOwnerUid(userId) || isCafeOwner(cafeId));
+      }
+
+      // Strictly isolated per-cafe customers (NO cross-cafe or player access)
+      match /customers/{customerId} {
+        allow get: if isValidId(customerId) && isCafeOwner(cafeId);
+        allow list: if isCafeOwner(cafeId);
+        allow create: if isValidId(customerId) && isCafeOwner(cafeId)
+          && isValidCustomerPayload(request.resource.data)
+          && request.resource.data.cafeId == cafeId;
+        allow update: if isValidId(customerId) && isCafeOwner(cafeId)
+          && isValidCustomerPayload(request.resource.data)
+          && request.resource.data.cafeId == resource.data.cafeId;
+        allow delete: if isValidId(customerId) && isCafeOwner(cafeId);
+      }
+
+      // Private cafe operational subcollections (owner-only)
+      match /expenses/{docId} {
+        allow read, write: if isCafeOwner(cafeId);
+      }
+      match /staff/{docId} {
+        allow read, write: if isCafeOwner(cafeId);
+      }
+      match /shifts/{docId} {
+        allow read, write: if isCafeOwner(cafeId);
+      }
+      match /foodOrders/{docId} {
+        allow get, list, update, delete: if isCafeOwner(cafeId);
+        allow create: if isValidId(docId) && isSignedIn() && request.resource.data.cafeId == cafeId;
+      }
+      match /messages/{docId} {
+        allow get, list, update, delete: if isCafeOwner(cafeId);
+        allow create: if isValidId(docId) && isSignedIn() && request.resource.data.cafeId == cafeId;
+      }
+      match /waitlist/{docId} {
+        allow read, write: if isCafeOwner(cafeId);
+      }
+      match /bills/{docId} {
+        allow read, write: if isCafeOwner(cafeId);
+      }
+      match /campaignLogs/{docId} {
+        allow read, write: if isCafeOwner(cafeId);
+      }
+    }
+
+    // --- Bookings (Player or Cafe Owner ONLY) ---
+    match /bookings/{bookingId} {
+      allow get: if isValidId(bookingId) && isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        resource.data.cafeOwnerId == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        resource.data.cafeOwnerId == request.auth.uid
+      );
+      allow create: if isValidId(bookingId) && isSignedIn()
+        && isValidBookingPayload(request.resource.data)
+        && (
+          request.resource.data.userId == request.auth.uid ||
+          request.resource.data.cafeOwnerId == request.auth.uid
+        );
+      allow update: if isValidId(bookingId) && isSignedIn()
+        && isValidBookingPayload(request.resource.data)
+        && (
+          resource.data.cafeOwnerId == request.auth.uid ||
+          (
+            resource.data.userId == request.auth.uid &&
+            request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['paymentScreenshot', 'paymentSubmittedAt', 'status'])
+          )
+        );
+      allow delete: if isValidId(bookingId) && isSignedIn() && resource.data.cafeOwnerId == request.auth.uid;
+    }
+
+    // --- Followers ---
+    match /followers/{followId} {
+      allow get: if isValidId(followId) && isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        resource.data.cafeOwnerId == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        resource.data.cafeOwnerId == request.auth.uid
+      );
+      allow create: if isValidId(followId) && isSignedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.cafeId is string
+        && (!('playerName' in request.resource.data) || (request.resource.data.playerName is string && request.resource.data.playerName.size() <= 120));
+      allow delete: if isValidId(followId) && isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        resource.data.cafeOwnerId == request.auth.uid
+      );
+    }
+
+    // --- Reviews (Public read; Player writes own; Cafe Owner replies) ---
+    match /reviews/{reviewId} {
+      allow get, list: if true;
+      allow create: if isValidId(reviewId) && isSignedIn()
+        && isValidReviewPayload(request.resource.data)
+        && request.resource.data.userId == request.auth.uid;
+      allow update: if isValidId(reviewId) && isSignedIn()
+        && isValidReviewPayload(request.resource.data)
+        && (
+          resource.data.userId == request.auth.uid ||
+          (
+            isCafeOwner(resource.data.cafeId) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ownerReply', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(reviewId) && isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    // --- Notifications ---
+    match /notifications/{notifId} {
+      allow get, list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        resource.data.cafeOwnerId == request.auth.uid
+      );
+      allow create: if isValidId(notifId) && isSignedIn()
+        && request.resource.data.title is string && request.resource.data.title.size() <= 200
+        && request.resource.data.body is string && request.resource.data.body.size() <= 500;
+      allow update, delete: if isValidId(notifId) && isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        resource.data.cafeOwnerId == request.auth.uid
+      );
+    }
+  }
+}

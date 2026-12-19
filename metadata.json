@@ -1,0 +1,6 @@
+{
+  "name": "HAVOC",
+  "description": "Book. Play. Dominate. All-in-one discovery, booking, and counter management platform for gaming cafes in India.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

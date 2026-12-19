@@ -1,0 +1,192 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated Google user profile (player, owner, or staff) with role and saved phone for bookings.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 20 },
+        "role": { "type": "string", "enum": ["player", "owner", "staff"] },
+        "roleConfirmed": { "type": "boolean" },
+        "consentAcceptedAt": { "type": "number" },
+        "cafeId": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "name", "email", "role"]
+    },
+    "Cafe": {
+      "title": "Cafe",
+      "description": "Gaming cafe listing owned by a Google-authenticated owner.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "city": { "type": "string", "maxLength": 80 },
+        "area": { "type": "string", "maxLength": 80 },
+        "cancellationPolicy": { "type": "string", "maxLength": 500 },
+        "isPublished": { "type": "boolean" }
+      },
+      "required": ["id", "ownerId", "name", "isPublished"]
+    },
+    "Station": {
+      "title": "Station",
+      "description": "Gaming station or table inside a cafe (PC, PS5, Xbox, Snooker, Pool, Other).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "cafeId": { "type": "string", "maxLength": 128 },
+        "code": { "type": "string", "maxLength": 32 },
+        "type": { "type": "string", "enum": ["PC", "PS5", "Xbox", "Snooker", "Pool", "Other"] },
+        "customTypeName": { "type": "string", "maxLength": 60 },
+        "playersPerTable": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 240 },
+        "status": { "type": "string", "enum": ["free", "running", "paused", "booked", "maintenance"] }
+      },
+      "required": ["id", "cafeId", "code", "type", "status"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Cafe-private customer record auto-created/updated on session start, end, and bill settlement.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "cafeId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "name": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 20 },
+        "visits": { "type": "number" },
+        "totalHoursPlayed": { "type": "number" },
+        "totalSpend": { "type": "number" },
+        "firstVisit": { "type": "string", "maxLength": 20 },
+        "lastVisit": { "type": "string", "maxLength": 20 }
+      },
+      "required": ["id", "cafeId", "name", "visits", "totalSpend", "lastVisit"]
+    },
+    "Booking": {
+      "title": "Booking",
+      "description": "Slot reservation linking a player and a cafe with full upfront payment.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "cafeId": { "type": "string", "maxLength": 128 },
+        "cafeOwnerId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerPhone": { "type": "string", "maxLength": 20 },
+        "status": {
+          "type": "string",
+          "enum": ["pending_payment", "confirmed", "rejected", "arrived", "completed", "no_show", "cancelled", "refunded"]
+        }
+      },
+      "required": ["id", "cafeId", "customerName", "status"]
+    },
+    "SlotHold": {
+      "title": "SlotHold",
+      "description": "Non-PII public reservation slot mirror used to calculate free seat counts without leaking customer details.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "cafeId": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string" }
+      },
+      "required": ["id", "cafeId", "date", "status"]
+    },
+    "Follower": {
+      "title": "Follower",
+      "description": "Player follow relationship to a cafe.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 260 },
+        "cafeId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "playerName": { "type": "string", "maxLength": 120 },
+        "cafeOwnerId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["id", "cafeId", "userId"]
+    },
+    "PublicFollowerRef": {
+      "title": "PublicFollowerRef",
+      "description": "Non-PII public follower reference used to derive accurate follower counts from saved records.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "cafeId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["id", "cafeId", "userId"]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "Public player review for a cafe.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "cafeId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "rating": { "type": "number" },
+        "comment": { "type": "string", "maxLength": 1000 }
+      },
+      "required": ["id", "cafeId", "userId", "rating"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Targeted notification for player or cafe owner.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "body": { "type": "string", "maxLength": 500 }
+      },
+      "required": ["id", "title", "body"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Private user profiles readable and editable only by the matching Google Auth UID."
+    },
+    "/cafes/{cafeId}": {
+      "schema": { "$ref": "#/entities/Cafe" },
+      "description": "Published cafes readable publicly; drafts and writes restricted to cafe owner."
+    },
+    "/cafes/{cafeId}/stations/{stationId}": {
+      "schema": { "$ref": "#/entities/Station" },
+      "description": "Stations readable publicly for live availability; writable only by cafe owner."
+    },
+    "/cafes/{cafeId}/slotHolds/{holdId}": {
+      "schema": { "$ref": "#/entities/SlotHold" },
+      "description": "Non-PII slot availability holds readable publicly and writable by authenticated users during booking or owner updates."
+    },
+    "/cafes/{cafeId}/followerRefs/{userId}": {
+      "schema": { "$ref": "#/entities/PublicFollowerRef" },
+      "description": "Non-PII public follow references for accurate follower counts across Explore and Cafe Profile."
+    },
+    "/cafes/{cafeId}/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Strictly isolated per-cafe customer list accessible ONLY by that cafe's owner."
+    },
+    "/bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/Booking" },
+      "description": "Bookings readable/writable only by the booking player or the cafe owner."
+    },
+    "/followers/{followId}": {
+      "schema": { "$ref": "#/entities/Follower" },
+      "description": "Follow relationships manageable by the signed-in player and readable by the followed cafe owner."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/Review" },
+      "description": "Public cafe reviews; created/edited by player author, owner may reply."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Targeted notifications readable/updatable only by recipient user or cafe owner."
+    }
+  }
+}
