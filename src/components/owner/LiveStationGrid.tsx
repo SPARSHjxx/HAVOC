@@ -109,8 +109,10 @@ export const LiveStationGrid: React.FC<LiveStationGridProps> = ({
     const effectiveNow = st.status === 'paused' && st.session.pausedAt ? st.session.pausedAt : now;
     const elapsedMs = Math.max(0, effectiveNow - st.session.startedAt - st.session.totalPausedMs);
     const elapsedMin = elapsedMs / 60000;
-    const remainingMs =
-      st.session.billingMode === 'prepaid' ? st.session.prepaidMinutes * 60 * 1000 - elapsedMs : null;
+    const plannedEnd =
+      st.session.plannedEndAt ??
+      st.session.startedAt + st.session.totalPausedMs + st.session.prepaidMinutes * 60 * 1000;
+    const remainingMs = st.session.billingMode === 'prepaid' ? plannedEnd - effectiveNow : null;
     const remainingMin = remainingMs !== null ? remainingMs / 60000 : null;
     const isTimeUp = remainingMs !== null && remainingMs <= 0 && st.status === 'running';
     const isWarn5 = remainingMin !== null && remainingMin > 0 && remainingMin <= 5 && st.status === 'running';

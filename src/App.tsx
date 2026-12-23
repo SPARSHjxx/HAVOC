@@ -7,6 +7,7 @@ import { OwnerLayout } from './components/owner/OwnerLayout';
 import { PublicLayout } from './components/public/PublicLayout';
 import { AuthModal } from './components/shared/AuthModal';
 import { ToastHost } from './components/shared/ToastHost';
+import { OfflineSyncBanner } from './components/shared/OfflineSyncBanner';
 
 const AppShell: React.FC = () => {
   const { area, user, authReady } = useApp();
@@ -34,6 +35,7 @@ const AppShell: React.FC = () => {
 
   return (
     <>
+      {effectiveArea !== 'owner' && <OfflineSyncBanner />}
       {effectiveArea === 'landing' && <SplitStartPage />}
       {effectiveArea === 'players' && <PlayersLandingPage />}
       {effectiveArea === 'owners' && <OwnersLandingPage />}

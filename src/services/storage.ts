@@ -4,12 +4,13 @@
  * localStorage caches entry preference ('players' | 'owners'), language, and offline snapshot.
  */
 
-import { AppDatabase, AuthUser, Language } from '../types';
+import { AppDatabase, AuthUser, Language, LastCompletedSessionSummary } from '../types';
 
 const DB_KEY = 'havoc_db_v1';
 const AUTH_KEY = 'havoc_auth_v1';
 const LANG_KEY = 'havoc_lang_v1';
 const ENTRY_KEY = 'havoc_entry_choice_v1';
+const LAST_PAID_SESSION_KEY = 'havoc_last_paid_session_v1';
 
 export type EntryChoice = 'players' | 'owners';
 
@@ -125,6 +126,27 @@ export function saveEntryChoice(choice: EntryChoice | null): void {
       localStorage.setItem(ENTRY_KEY, choice);
     } else {
       localStorage.removeItem(ENTRY_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function loadLastPaidSession(): LastCompletedSessionSummary | null {
+  try {
+    const raw = localStorage.getItem(LAST_PAID_SESSION_KEY);
+    return raw ? (JSON.parse(raw) as LastCompletedSessionSummary) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastPaidSession(summary: LastCompletedSessionSummary | null): void {
+  try {
+    if (summary) {
+      localStorage.setItem(LAST_PAID_SESSION_KEY, JSON.stringify(summary));
+    } else {
+      localStorage.removeItem(LAST_PAID_SESSION_KEY);
     }
   } catch {
     // ignore

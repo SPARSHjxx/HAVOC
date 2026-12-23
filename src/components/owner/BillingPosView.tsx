@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Printer, MessageCircle, Plus, CheckCircle2 } from 'lucide-react';
+import { Printer, MessageCircle, Plus, CheckCircle2, Star } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { PaymentMode } from '../../types';
 import { buildWhatsAppLink, formatINR } from '../../services/integrations';
@@ -9,7 +9,14 @@ interface BillingPosViewProps {
 }
 
 export const BillingPosView: React.FC<BillingPosViewProps> = ({ initialStationId }) => {
-  const { db, now, activeCafe, createBill } = useApp();
+  const {
+    db,
+    now,
+    activeCafe,
+    createBill,
+    canSendReviewReminder,
+    markReviewReminderSent,
+  } = useApp();
   if (!activeCafe) return null;
 
   const activeStations = db.stations.filter((s) => s.cafeId === activeCafe.id && s.session);
@@ -365,9 +372,48 @@ export const BillingPosView: React.FC<BillingPosViewProps> = ({ initialStationId
                   rel="noreferrer"
                   className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold rounded-lg bg-[#10B981] text-[#0A0A0A] hover:brightness-95"
                 >
-                  <MessageCircle className="w-3.5 h-3.5" /> Share on WhatsApp
+                  <MessageCircle className="w-3.5 h-3.5" /> Share Bill
                 </a>
               </div>
+
+              {activeCafe.googleReviewLink && (() => {
+                const eligible = canSendReviewReminder(
+                  activeCafe.id,
+                  previewBill.customerPhone,
+                  previewBill.customerId
+                );
+                const reviewMsg = `Thanks for playing at ${activeCafe.name}! If you enjoyed it, a Google review helps us a lot: ${activeCafe.googleReviewLink}`;
+                const waReviewHref = buildWhatsAppLink(previewBill.customerPhone || '', reviewMsg);
+                return (
+                  <div className="pt-2 border-t border-[#262626]/70 flex flex-wrap items-center justify-between gap-2 no-print">
+                    <span className="text-[11px] text-[#9CA3AF]">
+                      Google review links sent: <strong className="font-mono text-white">{activeCafe.reviewLinksSentCount || 0}</strong>
+                    </span>
+                    {eligible ? (
+                      <a
+                        href={waReviewHref}
+                        target="_blank"
+                        rel="noreferrer"
+                        onClick={() =>
+                          markReviewReminderSent(
+                            activeCafe.id,
+                            previewBill.id,
+                            previewBill.customerPhone,
+                            previewBill.customerId
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#FF8A00]/50 bg-[#FF8A00]/10 text-xs font-bold text-[#FFB25A] hover:bg-[#FF8A00]/20"
+                      >
+                        <Star className="w-3.5 h-3.5" /> Send review link on WhatsApp
+                      </a>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/10 bg-white/5 text-[11px] text-[#9CA3AF]">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-[#10B981]" /> Review link sent this week
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           ) : (
             <div className="rounded-xl border border-[#262626] bg-[#121212] p-10 text-center text-sm text-[#6B7280]">

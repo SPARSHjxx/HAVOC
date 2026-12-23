@@ -37,7 +37,10 @@ service cloud.firestore {
         && data.role in ['player', 'owner', 'staff']
         && (!('phone' in data) || (data.phone is string && data.phone.size() <= 20))
         && (!('cafeId' in data) || (data.cafeId is string && data.cafeId.size() <= 128))
-        && (!('roleConfirmed' in data) || data.roleConfirmed is bool);
+        && (!('roleConfirmed' in data) || data.roleConfirmed is bool)
+        && (!('soundAlertsEnabled' in data) || data.soundAlertsEnabled is bool)
+        && (!('pushAlertsEnabled' in data) || data.pushAlertsEnabled is bool)
+        && (!('fcmTokens' in data) || (data.fcmTokens is list && data.fcmTokens.size() <= 20));
     }
 
     function isValidCafePayload(data) {
@@ -269,6 +272,27 @@ service cloud.firestore {
         resource.data.userId == request.auth.uid ||
         resource.data.cafeOwnerId == request.auth.uid
       );
+    }
+
+    // --- Push Events Queue (for Firebase Cloud Functions FCM delivery) ---
+    match /pushEvents/{eventId} {
+      allow get, list: if isSignedIn() && resource.data.cafeOwnerId == request.auth.uid;
+      allow create: if isValidId(eventId) && isSignedIn()
+        && request.resource.data.cafeOwnerId is string
+        && request.resource.data.cafeId is string
+        && request.resource.data.type in ['booking_created', 'screenshot_uploaded', 'booking_cancelled']
+        && request.resource.data.title is string && request.resource.data.title.size() <= 200
+        && request.resource.data.body is string && request.resource.data.body.size() <= 500;
+      allow delete: if isValidId(eventId) && isSignedIn() && resource.data.cafeOwnerId == request.auth.uid;
+    }
+
+    // --- Quick In-App HAVOC Ratings (post-session thank-you card) ---
+    match /havocRatings/{ratingId} {
+      allow get, list: if false;
+      allow create: if isValidId(ratingId) && isSignedIn()
+        && request.resource.data.rating is number
+        && request.resource.data.rating >= 1
+        && request.resource.data.rating <= 5;
     }
   }
 }

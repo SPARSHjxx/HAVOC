@@ -33,6 +33,7 @@ export const CafeSetupView: React.FC<CafeSetupViewProps> = ({ onNavigate }) => {
   const [upiId, setUpiId] = useState(activeCafe.upiId);
   const [paymentQrImage, setPaymentQrImage] = useState(activeCafe.paymentQrImage || '');
   const [cancellationPolicy, setCancellationPolicy] = useState(activeCafe.cancellationPolicy || '');
+  const [googleReviewLink, setGoogleReviewLink] = useState(activeCafe.googleReviewLink || '');
   const [accentColor, setAccentColor] = useState(activeCafe.accentColor);
   const [copiedLink, setCopiedLink] = useState(false);
 
@@ -89,6 +90,7 @@ export const CafeSetupView: React.FC<CafeSetupViewProps> = ({ onNavigate }) => {
       upiId,
       paymentQrImage: paymentQrImage || undefined,
       cancellationPolicy: cancellationPolicy.trim(),
+      googleReviewLink: googleReviewLink.trim() || undefined,
       accentColor,
     });
   };
@@ -283,6 +285,35 @@ export const CafeSetupView: React.FC<CafeSetupViewProps> = ({ onNavigate }) => {
             <p className="text-[11px] text-[#6B7280] mt-1">
               Players pay the full booking amount via UPI and see this policy before paying.
             </p>
+          </div>
+          <div className="pt-2 border-t border-[#262626] space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-xs text-[#9CA3AF]">Google Maps Review Link (optional)</label>
+              <span className="text-[11px] font-mono text-[#10B981]">
+                Review links sent: {activeCafe.reviewLinksSentCount || 0}
+              </span>
+            </div>
+            <input
+              type="url"
+              value={googleReviewLink}
+              onChange={(e) => setGoogleReviewLink(e.target.value)}
+              placeholder="https://g.page/r/your-cafe/review"
+              className="w-full rounded-lg border border-[#262626] bg-[#0A0A0A] px-3 py-2 text-xs text-[#FFFFFF]"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[11px] text-[#6B7280]">
+                Shown on player thank-you screens and used by the WhatsApp review button on Billing (max once per player per week).
+              </p>
+              {onNavigate && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('notifications')}
+                  className="text-[11px] font-semibold text-[#FF8A00] hover:underline cursor-pointer"
+                >
+                  Open Notification Settings →
+                </button>
+              )}
+            </div>
           </div>
           <UpiQrCard
             upiId={upiId}

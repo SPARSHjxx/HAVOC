@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { X, Gamepad2, LayoutDashboard, ShieldCheck, Loader2 } from 'lucide-react';
+import { X, Gamepad2, LayoutDashboard, ShieldCheck, Loader2, AlertTriangle, Copy, Check, ExternalLink } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 
 export const AuthModal: React.FC = () => {
@@ -10,10 +10,17 @@ export const AuthModal: React.FC = () => {
     user,
     pendingRoleSelection,
     authLoading,
+    authError,
+    authErrorCode,
+    clearAuthError,
     signInWithGoogle,
+    signInWithGoogleRedirect,
     confirmUserRole,
     logout,
+    pushToast,
   } = useApp();
+
+  const [copiedUrl, setCopiedUrl] = useState(false);
 
   const [selectedRole, setSelectedRole] = useState<'player' | 'owner'>(
     authDefaultRole === 'owner' ? 'owner' : 'player'
@@ -21,7 +28,8 @@ export const AuthModal: React.FC = () => {
 
   useEffect(() => {
     setSelectedRole(authDefaultRole === 'owner' ? 'owner' : 'player');
-  }, [authDefaultRole, authModalOpen]);
+    if (authModalOpen) clearAuthError();
+  }, [authDefaultRole, authModalOpen, clearAuthError]);
 
   if (!authModalOpen) return null;
 
@@ -129,7 +137,43 @@ export const AuthModal: React.FC = () => {
             </button>
           </div>
         ) : (
-          <div className="space-y-4">
+          <div className="space-y-3">
+            {authError && (
+              <div className="rounded-xl border border-amber-500/40 bg-amber-950/30 p-3 text-xs text-amber-100 space-y-2.5">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <p className="leading-relaxed">{authError}</p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {authErrorCode === 'in_app_browser' ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(window.location.href);
+                        setCopiedUrl(true);
+                        pushToast('Link copied! Paste it in Chrome or Safari.', 'success');
+                        setTimeout(() => setCopiedUrl(false), 2000);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-[11px] font-bold text-[#0A0A0A] cursor-pointer"
+                    >
+                      {copiedUrl ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiedUrl ? 'Copied' : 'Copy link for Chrome/Safari'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={authLoading}
+                      onClick={() => void signInWithGoogleRedirect(selectedRole)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/60 bg-amber-400/10 px-3 py-1.5 text-[11px] font-bold text-amber-200 hover:bg-amber-400/20 cursor-pointer disabled:opacity-50"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Sign in without popup
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             <button
               type="button"
               disabled={authLoading}
@@ -147,6 +191,15 @@ export const AuthModal: React.FC = () => {
                 </svg>
               )}
               {selectedRole === 'owner' ? 'Start your cafe with Google' : 'Continue with Google'}
+            </button>
+
+            <button
+              type="button"
+              disabled={authLoading}
+              onClick={() => void signInWithGoogleRedirect(selectedRole)}
+              className="w-full text-center text-[11px] font-medium text-[#9CA3AF] hover:text-white cursor-pointer disabled:opacity-50"
+            >
+              Popup not opening on phone? Tap here to sign in directly
             </button>
 
             <p className="text-[11px] text-center text-[#9CA3AF] leading-relaxed">

@@ -22,6 +22,10 @@ import {
 import { useApp } from '../../context/AppContext';
 import { t } from '../../i18n/translations';
 import { NotificationDrawer } from '../shared/NotificationDrawer';
+import { OfflineSyncBanner } from '../shared/OfflineSyncBanner';
+import { PWAInstallButton } from '../shared/PWAInstallButton';
+import { NewBookingAlertBanner } from './NewBookingAlertBanner';
+import { NotificationSettingsView } from './NotificationSettingsView';
 import { OwnerOnboardingView } from './OwnerOnboardingView';
 import { OwnerHome } from './OwnerHome';
 import { LiveStationGrid } from './LiveStationGrid';
@@ -47,18 +51,24 @@ export const OwnerLayout: React.FC = () => {
   const [walkInOpen, setWalkInOpen] = useState(false);
   const [walkInStation, setWalkInStation] = useState<string | undefined>(undefined);
   const [billingStationId, setBillingStationId] = useState<string | null>(null);
+  const [showWizardOverride, setShowWizardOverride] = useState(false);
 
   const isStaff = user?.role === 'staff';
   const cafeStations = activeCafe ? db.stations.filter((s) => s.cafeId === activeCafe.id) : [];
 
-  // Mandatory onboarding gate: Owner MUST complete "Open your cafe" before seeing rest of Owner Area
-  const needsOnboarding =
+  const isSetupIncomplete =
     !activeCafe ||
     (!activeCafe.isPublished &&
       (cafeStations.length === 0 ||
         activeCafe.slotRates.length === 0 ||
         activeCafe.games.length === 0 ||
         (!activeCafe.upiId && !activeCafe.paymentQrImage)));
+
+  // Show setup wizard on first login until complete, OR when owner clicks Resume Setup Guide.
+  // Respects "Save and continue later" (`onboardingDeferred`) so owner can use dashboard + checklist.
+  const needsOnboarding =
+    !isStaff &&
+    (showWizardOverride || (isSetupIncomplete && !activeCafe?.onboardingDeferred));
 
   const unreadCount = db.notifications.filter(
     (n) => !n.read && (n.target === 'owner' || n.target === 'staff' || n.target === 'all')
@@ -79,6 +89,7 @@ export const OwnerLayout: React.FC = () => {
           { id: 'growth', label: t(lang, 'ownerGrowth'), icon: TrendingUp },
           { id: 'reports', label: t(lang, 'ownerReports'), icon: BarChart3 },
           { id: 'setup', label: t(lang, 'ownerSetup'), icon: Settings },
+          { id: 'notifications', label: lang === 'hi' ? 'अलर्ट सेटिंग्स' : 'Alerts & Push', icon: Bell },
         ]
       : []),
     { id: 'billing', label: t(lang, 'ownerBilling'), icon: Receipt },
@@ -131,8 +142,18 @@ export const OwnerLayout: React.FC = () => {
             </button>
           </div>
         </header>
+        <OfflineSyncBanner />
         <main className="flex-1 px-4 lg:px-6 pb-12">
-          <OwnerOnboardingView onPublished={() => setTab('home')} />
+          <OwnerOnboardingView
+            onPublished={() => {
+              setShowWizardOverride(false);
+              setTab('home');
+            }}
+            onDefer={() => {
+              setShowWizardOverride(false);
+              setTab('home');
+            }}
+          />
         </main>
       </div>
     );
@@ -148,7 +169,13 @@ export const OwnerLayout: React.FC = () => {
     }
     switch (tab) {
       case 'home':
-        return <OwnerHome onNavigate={setTab} onOpenWalkIn={() => handleOpenWalkIn()} />;
+        return (
+          <OwnerHome
+            onNavigate={setTab}
+            onOpenWalkIn={() => handleOpenWalkIn()}
+            onResumeSetup={() => setShowWizardOverride(true)}
+          />
+        );
       case 'live':
         return (
           <LiveStationGrid
@@ -181,8 +208,16 @@ export const OwnerLayout: React.FC = () => {
         return <StaffView />;
       case 'setup':
         return <CafeSetupView onNavigate={setTab} />;
+      case 'notifications':
+        return <NotificationSettingsView />;
       default:
-        return <OwnerHome onNavigate={setTab} onOpenWalkIn={() => handleOpenWalkIn()} />;
+        return (
+          <OwnerHome
+            onNavigate={setTab}
+            onOpenWalkIn={() => handleOpenWalkIn()}
+            onResumeSetup={() => setShowWizardOverride(true)}
+          />
+        );
     }
   };
 
@@ -334,9 +369,16 @@ export const OwnerLayout: React.FC = () => {
           </div>
         </header>
 
-        <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">{renderContent()}</main>
+        <OfflineSyncBanner />
+        <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto space-y-4">
+          <div className="sm:hidden">
+            <PWAInstallButton compact />
+          </div>
+          {renderContent()}
+        </main>
       </div>
 
+      <NewBookingAlertBanner onViewBooking={() => setTab('bookings')} />
       <NotificationDrawer open={notifOpen} onClose={() => setNotifOpen(false)} scope="owner" />
       <ManualSlotModal open={walkInOpen} onClose={() => setWalkInOpen(false)} defaultStationId={walkInStation} />
     </div>

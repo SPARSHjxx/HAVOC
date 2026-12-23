@@ -10,12 +10,15 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   query,
   setDoc,
   where,
   writeBatch,
+  type Unsubscribe,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
+import { enqueueOfflineOp } from './offlineSync';
 import {
   Announcement,
   AppDatabase,
@@ -30,9 +33,11 @@ import {
   Expense,
   FollowRecord,
   FoodOrder,
+  HavocAppRating,
   MenuItem,
   Offer,
   PublicFollowerRef,
+  PushEvent,
   Review,
   SlotHold,
   StaffMember,
@@ -296,23 +301,48 @@ export async function loadPlayerDataFromFirestore(playerUid: string): Promise<Pa
 
 // --- Safe Write Helpers ---
 export async function persistCafe(cafe: Cafe): Promise<void> {
+  const payload = cleanForFirestore({ ...cafe, updatedAt: cafe.updatedAt ?? Date.now() });
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    enqueueOfflineOp('cafes', cafe.id, 'set', payload as unknown as Record<string, unknown>, payload.updatedAt);
+    return;
+  }
   try {
-    await setDoc(doc(db, 'cafes', cafe.id), cleanForFirestore(cafe));
+    await setDoc(doc(db, 'cafes', cafe.id), payload);
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `cafes/${cafe.id}`);
+    enqueueOfflineOp('cafes', cafe.id, 'set', payload as unknown as Record<string, unknown>, payload.updatedAt);
+    console.warn(`Queued cafe write offline for cafes/${cafe.id}:`, error);
   }
 }
 
-export async function persistCafeSubdoc<T extends { id: string }>(
+export async function persistCafeSubdoc<T extends { id: string; updatedAt?: number }>(
   cafeId: string,
   subcollection: string,
   data: T
 ): Promise<void> {
   const path = `cafes/${cafeId}/${subcollection}/${data.id}`;
+  const updatedAt = data.updatedAt ?? Date.now();
+  const payload = cleanForFirestore({ ...data, updatedAt });
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    enqueueOfflineOp(
+      `cafes/${cafeId}/${subcollection}`,
+      data.id,
+      'set',
+      payload as unknown as Record<string, unknown>,
+      updatedAt
+    );
+    return;
+  }
   try {
-    await setDoc(doc(db, 'cafes', cafeId, subcollection, data.id), cleanForFirestore(data));
+    await setDoc(doc(db, 'cafes', cafeId, subcollection, data.id), payload);
   } catch (error) {
-    console.warn(`Firestore write failed at ${path}:`, error);
+    enqueueOfflineOp(
+      `cafes/${cafeId}/${subcollection}`,
+      data.id,
+      'set',
+      payload as unknown as Record<string, unknown>,
+      updatedAt
+    );
+    console.warn(`Firestore write failed, queued offline at ${path}:`, error);
   }
 }
 
@@ -322,10 +352,15 @@ export async function removeCafeSubdoc(
   docId: string
 ): Promise<void> {
   const path = `cafes/${cafeId}/${subcollection}/${docId}`;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    enqueueOfflineOp(`cafes/${cafeId}/${subcollection}`, docId, 'delete');
+    return;
+  }
   try {
     await deleteDoc(doc(db, 'cafes', cafeId, subcollection, docId));
   } catch (error) {
-    console.warn(`Firestore delete failed at ${path}:`, error);
+    enqueueOfflineOp(`cafes/${cafeId}/${subcollection}`, docId, 'delete');
+    console.warn(`Firestore delete failed, queued offline at ${path}:`, error);
   }
 }
 
@@ -415,3 +450,67 @@ export async function persistNotification(notif: AppNotification): Promise<void>
     console.warn(`Firestore notification write failed for ${notif.id}:`, error);
   }
 }
+
+/**
+ * Queues a push event record in `/pushEvents/{id}` for backend FCM delivery
+ * via Firebase Cloud Functions (see `src/services/pushNotifications.ts`).
+ */
+export async function persistPushEvent(event: PushEvent): Promise<void> {
+  try {
+    await setDoc(doc(db, 'pushEvents', event.id), cleanForFirestore(event));
+  } catch (error) {
+    console.warn(`Could not queue push event ${event.id}:`, error);
+  }
+}
+
+export async function persistHavocRating(rating: HavocAppRating): Promise<void> {
+  try {
+    await setDoc(doc(db, 'havocRatings', rating.id), cleanForFirestore(rating));
+  } catch (error) {
+    console.warn(`Could not save HAVOC rating ${rating.id}:`, error);
+  }
+}
+
+/**
+ * Real-time listener for incoming bookings on the owner's cafe(s).
+ * Triggers `onNewBooking` for genuinely new bookings added after initial snapshot,
+ * and `onSyncBookings` to keep the owner's bookings list live across devices.
+ */
+export function subscribeToOwnerBookings(
+  ownerUid: string,
+  onSyncBookings: (bookings: Booking[]) => void,
+  onNewBooking: (booking: Booking) => void
+): Unsubscribe {
+  const q = query(collection(db, 'bookings'), where('cafeOwnerId', '==', ownerUid), limit(250));
+  let isInitial = true;
+  const seenIds = new Set<string>();
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const bookings = snapshot.docs.map((d) => d.data() as Booking);
+      if (isInitial) {
+        bookings.forEach((b) => seenIds.add(b.id));
+        isInitial = false;
+        onSyncBookings(bookings);
+        return;
+      }
+      snapshot.docChanges().forEach((change) => {
+        if (change.type === 'added') {
+          const b = change.doc.data() as Booking;
+          if (!seenIds.has(b.id)) {
+            seenIds.add(b.id);
+            if (b.source === 'online' || b.status === 'pending_payment' || b.status === 'confirmed') {
+              onNewBooking(b);
+            }
+          }
+        }
+      });
+      onSyncBookings(bookings);
+    },
+    (err) => {
+      console.warn('Real-time bookings listener paused (offline or permission):', err);
+    }
+  );
+}
+

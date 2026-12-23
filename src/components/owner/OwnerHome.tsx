@@ -6,9 +6,10 @@ import { formatINR, formatHourLabel } from '../../services/integrations';
 interface OwnerHomeProps {
   onNavigate: (tab: string) => void;
   onOpenWalkIn: () => void;
+  onResumeSetup?: () => void;
 }
 
-export const OwnerHome: React.FC<OwnerHomeProps> = ({ onNavigate, onOpenWalkIn }) => {
+export const OwnerHome: React.FC<OwnerHomeProps> = ({ onNavigate, onOpenWalkIn, onResumeSetup }) => {
   const { db, activeCafe, publishCafe, getCafeFollowerCount } = useApp();
   if (!activeCafe) return null;
 
@@ -86,15 +87,26 @@ export const OwnerHome: React.FC<OwnerHomeProps> = ({ onNavigate, onOpenWalkIn }
                 {doneCount} of {checklist.length} completed
               </p>
             </div>
-            {!activeCafe.isPublished && doneCount >= 5 && (
-              <button
-                type="button"
-                onClick={() => publishCafe(activeCafe.id)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-gradient-to-r from-[#FF8A00] to-[#F73B00] text-white text-xs font-bold cursor-pointer"
-              >
-                <Rocket className="w-3.5 h-3.5" /> Publish cafe
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {onResumeSetup && (
+                <button
+                  type="button"
+                  onClick={onResumeSetup}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#22D3EE]/50 bg-[#22D3EE]/10 text-[#22D3EE] text-xs font-semibold hover:bg-[#22D3EE]/20 cursor-pointer"
+                >
+                  Resume setup guide ({activeCafe.onboardingStep ? `Step ${activeCafe.onboardingStep} of 6` : 'Continue'})
+                </button>
+              )}
+              {!activeCafe.isPublished && doneCount >= 5 && (
+                <button
+                  type="button"
+                  onClick={() => publishCafe(activeCafe.id)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-gradient-to-r from-[#FF8A00] to-[#F73B00] text-white text-xs font-bold cursor-pointer"
+                >
+                  <Rocket className="w-3.5 h-3.5" /> Publish cafe
+                </button>
+              )}
+            </div>
           </div>
           <div className="h-2 rounded-full bg-[#0A0A0A] overflow-hidden">
             <div
@@ -160,7 +172,9 @@ export const OwnerHome: React.FC<OwnerHomeProps> = ({ onNavigate, onOpenWalkIn }
           <p className="font-mono tabular-nums text-2xl font-bold text-[#FFFFFF] mt-2">
             {activeCafe.rating.toFixed(1)} <span className="text-sm font-normal text-[#6B7280]">/ 5.0</span>
           </p>
-          <p className="text-xs text-[#6B7280] mt-1.5 tabular-nums">{activeCafe.reviewCount} verified reviews</p>
+          <p className="text-xs text-[#6B7280] mt-1.5 tabular-nums">
+            {activeCafe.reviewCount} reviews · {activeCafe.reviewLinksSentCount || 0} Google links sent
+          </p>
         </div>
       </div>
 

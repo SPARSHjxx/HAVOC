@@ -38,6 +38,9 @@ export interface AuthUser {
   cafeId?: string;
   favouriteGames?: string[];
   totalHoursPlayed?: number;
+  fcmTokens?: string[];         // FCM Web Push tokens registered for this owner's devices
+  soundAlertsEnabled?: boolean; // Repeating booking alert sound preference
+  pushAlertsEnabled?: boolean;  // Web Push notification preference
 }
 
 export interface RateSlot {
@@ -99,6 +102,11 @@ export interface Cafe {
   extraOfferRevenue: number;
   extraFollowerRevenue: number;
   extraComboRevenue: number;
+  googleReviewLink?: string;    // Optional Google Maps review link for post-session reminders
+  onboardingStep?: number;      // 1..6 saved setup wizard progress
+  onboardingDeferred?: boolean; // True when owner clicked "Save and continue later"
+  reviewLinksSentCount?: number;// Total WhatsApp Google review links sent by owner
+  updatedAt?: number;
 }
 
 export interface StationFoodItem {
@@ -131,6 +139,8 @@ export interface ActiveSession {
   pausedAt?: number;
   totalPausedMs: number;
   prepaidMinutes: number;
+  plannedEndAt?: number;        // Explicit epoch ms target end time for offline-safe timers
+  updatedAt?: number;
   foodItems: StationFoodItem[];
   alert10Fired?: boolean;
   alert5Fired?: boolean;
@@ -152,6 +162,7 @@ export interface Station {
   specs: string;
   session?: ActiveSession;
   nextBookingText?: string;
+  updatedAt?: number;
 }
 
 export interface Booking {
@@ -184,6 +195,7 @@ export interface Booking {
   preOrderItems: StationFoodItem[];
   notes?: string;
   createdAt: number;
+  updatedAt?: number;
   refundedAt?: number;
   offerCode?: string;
 }
@@ -223,6 +235,8 @@ export interface Customer {
   creditBalance: number;
   isFollower: boolean;
   daysInactive: number;
+  lastReviewReminderAt?: number; // Timestamp of last WhatsApp Google review link sent (7-day cap)
+  updatedAt?: number;
 }
 
 export type ExpenseCategory =
@@ -374,6 +388,44 @@ export interface BillRecord {
   extrasDue?: number;
   total: number;
   paymentMode: PaymentMode;
+  createdAt: number;
+  updatedAt?: number;
+  reviewReminderSentAt?: number;
+}
+
+export interface LastCompletedSessionSummary {
+  billId: string;
+  cafeId: string;
+  cafeName: string;
+  cafeGoogleReviewLink?: string;
+  stationCode: string;
+  customerName: string;
+  customerPhone?: string;
+  total: number;
+  endedAt: number;
+  havocRating?: number;
+  havocFeedback?: string;
+}
+
+export interface PushEvent {
+  id: string;
+  cafeOwnerId: string;
+  cafeId: string;
+  type: 'booking_created' | 'screenshot_uploaded' | 'booking_cancelled';
+  bookingId: string;
+  title: string;
+  body: string;
+  createdAt: number;
+}
+
+export interface HavocAppRating {
+  id: string;
+  userId?: string;
+  cafeId: string;
+  cafeName: string;
+  billId: string;
+  rating: number;
+  feedback?: string;
   createdAt: number;
 }
 

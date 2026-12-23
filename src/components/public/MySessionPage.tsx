@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Bell, Send, Plus, Utensils, Clock } from 'lucide-react';
+import { Bell, Send, Plus, Utensils, Clock, Star, ExternalLink, CheckCircle2, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { formatDuration, formatHourLabel, formatINR, requestBrowserNotificationPermission } from '../../services/integrations';
 import { StationFoodItem } from '../../types';
@@ -13,6 +13,9 @@ export const MySessionPage: React.FC = () => {
     createSeatOrder,
     sendStationMessage,
     requestExtendFromPlayer,
+    lastPaidSession,
+    clearLastPaidSession,
+    rateHavocApp,
     pushToast,
   } = useApp();
 
@@ -22,11 +25,105 @@ export const MySessionPage: React.FC = () => {
 
   const [cart, setCart] = useState<Record<string, number>>({});
   const [chatText, setChatText] = useState('');
+  const [havocStars, setHavocStars] = useState<number>(lastPaidSession?.havocRating || 0);
+  const [havocFeedback, setHavocFeedback] = useState<string>(lastPaidSession?.havocFeedback || '');
+  const [ratingSaved, setRatingSaved] = useState<boolean>(Boolean(lastPaidSession?.havocRating));
 
   if (!station || !station.session) {
     const confirmedUpcoming = db.bookings.filter((b) => b.status === 'confirmed' && b.source !== 'blocked');
+    const summaryCafe = lastPaidSession ? db.cafes.find((c) => c.id === lastPaidSession.cafeId) : undefined;
+    const googleReviewUrl = lastPaidSession?.cafeGoogleReviewLink || summaryCafe?.googleReviewLink;
+
     return (
       <div className="space-y-4">
+        {/* Post-session Thank You Screen (Google Review button shown to EVERY player regardless of star rating) */}
+        {lastPaidSession && (
+          <div className="rounded-2xl border border-[#10B981]/40 bg-[#121212] p-6 space-y-5">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#10B981]/15 text-[#10B981]">
+                  <CheckCircle2 className="h-6 w-6" />
+                </div>
+                <div>
+                  <h2 className="font-display text-xl font-bold text-white">
+                    Thanks for playing at {lastPaidSession.cafeName}!
+                  </h2>
+                  <p className="text-xs text-[#9CA3AF] mt-0.5">
+                    Bill {lastPaidSession.billId} · {lastPaidSession.stationCode} · {formatINR(lastPaidSession.total)} paid
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={clearLastPaidSession}
+                className="rounded-lg p-1.5 text-[#71717A] hover:bg-white/10 hover:text-white cursor-pointer"
+                aria-label="Dismiss thank-you card"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* (a) Quick in-app rating for HAVOC */}
+            <div className="rounded-xl border border-[#262626] bg-[#0A0A0A] p-4 space-y-3">
+              <p className="text-xs font-semibold text-white">Quick rating for HAVOC</p>
+              <div className="flex items-center gap-1.5">
+                {[1, 2, 3, 4, 5].map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setHavocStars(n)}
+                    className="p-1 cursor-pointer transition-transform hover:scale-110"
+                    aria-label={`Rate ${n} stars`}
+                  >
+                    <Star
+                      className={`h-7 w-7 ${
+                        n <= havocStars ? 'fill-[#FF8A00] text-[#FF8A00]' : 'text-[#52525B]'
+                      }`}
+                    />
+                  </button>
+                ))}
+              </div>
+              {!ratingSaved ? (
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={havocFeedback}
+                    onChange={(e) => setHavocFeedback(e.target.value)}
+                    placeholder="Optional note about the app..."
+                    className="flex-1 rounded-lg border border-[#262626] bg-[#121212] px-3 py-2 text-xs text-white"
+                  />
+                  <button
+                    type="button"
+                    disabled={havocStars < 1}
+                    onClick={async () => {
+                      await rateHavocApp(havocStars, havocFeedback);
+                      setRatingSaved(true);
+                    }}
+                    className="rounded-lg bg-gradient-to-r from-[#FF8A00] to-[#F73B00] px-4 py-2 text-xs font-bold text-[#0A0A0A] disabled:opacity-40 cursor-pointer"
+                  >
+                    Submit rating
+                  </button>
+                </div>
+              ) : (
+                <p className="text-xs text-[#10B981]">Thank you for rating HAVOC ({havocStars}/5)!</p>
+              )}
+            </div>
+
+            {/* (b) "Review us on Google" — ALWAYS shown to every player regardless of rating */}
+            {googleReviewUrl && (
+              <a
+                href={googleReviewUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-[#22D3EE]/50 bg-[#22D3EE]/10 px-5 py-3 text-sm font-bold text-[#22D3EE] transition hover:bg-[#22D3EE]/20"
+              >
+                Review us on Google
+                <ExternalLink className="h-4 w-4" />
+              </a>
+            )}
+          </div>
+        )}
+
         <div className="rounded-2xl border border-[#262626] bg-[#121212] p-10 text-center space-y-2">
           <Clock className="w-8 h-8 text-[#6B7280] mx-auto" />
           <h2 className="font-display text-xl font-bold text-[#FFFFFF]">No Active Seat Session</h2>
@@ -67,8 +164,10 @@ export const MySessionPage: React.FC = () => {
   const msgs = db.messages.filter((m) => m.stationId === station.id);
   const effectiveNow = station.status === 'paused' && station.session.pausedAt ? station.session.pausedAt : now;
   const elapsedMs = Math.max(0, effectiveNow - station.session.startedAt - station.session.totalPausedMs);
-  const remainingMs =
-    station.session.billingMode === 'prepaid' ? station.session.prepaidMinutes * 60 * 1000 - elapsedMs : null;
+  const plannedEnd =
+    station.session.plannedEndAt ??
+    station.session.startedAt + station.session.totalPausedMs + station.session.prepaidMinutes * 60 * 1000;
+  const remainingMs = station.session.billingMode === 'prepaid' ? plannedEnd - effectiveNow : null;
   const isTimeUp = remainingMs !== null && remainingMs <= 0;
   const isWarn = remainingMs !== null && remainingMs > 0 && remainingMs <= 10 * 60 * 1000;
 

@@ -1,5 +1,13 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
-import { deleteUser, onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  deleteUser,
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  type User as FirebaseUser,
+} from 'firebase/auth';
 import {
   Announcement,
   AppArea,
@@ -20,6 +28,7 @@ import {
   FoodOrder,
   GameItem,
   Language,
+  LastCompletedSessionSummary,
   MenuItem,
   Offer,
   PublicFollowerRef,
@@ -40,10 +49,12 @@ import {
   loadDatabase,
   loadEntryChoice,
   loadLanguage,
+  loadLastPaidSession,
   saveAuthUser,
   saveDatabase,
   saveEntryChoice,
   saveLanguage,
+  saveLastPaidSession,
   createEmptyDatabase,
 } from '../services/storage';
 import { auth, googleProvider } from '../services/firebase';
@@ -57,12 +68,30 @@ import {
   persistCafe,
   persistCafeSubdoc,
   persistFollow,
+  persistHavocRating,
   persistNotification,
+  persistPushEvent,
   persistReview,
   removeCafeSubdoc,
   removeFollow,
   saveUserProfile,
+  subscribeToOwnerBookings,
 } from '../services/firestoreSync';
+import {
+  flushOfflineQueue,
+  mergeByUpdatedAt,
+  subscribeOfflineQueueCount,
+  type SyncStatus,
+} from '../services/offlineSync';
+import {
+  getNotificationPermissionState,
+  isVapidConfigured,
+  listenToForegroundPushMessages,
+  playNewBookingChime,
+  requestPushToken,
+  showBrowserNotification,
+  type PushStatus,
+} from '../services/pushNotifications';
 import { upsertCustomerForSessionEvent } from '../services/customerMatcher';
 import {
   BOOKING_HOLD_MS,
@@ -158,14 +187,39 @@ interface AppContextValue {
   user: AuthUser | null;
   authReady: boolean;
   authLoading: boolean;
+  authError: string | null;
+  authErrorCode: string | null;
+  clearAuthError: () => void;
   pendingRoleSelection: boolean;
   signInWithGoogle: (suggestedRole?: UserRole) => Promise<void>;
+  signInWithGoogleRedirect: (suggestedRole?: UserRole) => Promise<void>;
   confirmUserRole: (role: 'player' | 'owner') => Promise<void>;
   logout: () => Promise<void>;
   deleteAccount: () => Promise<{ ok: boolean; error?: string }>;
   saveUserPhone: (phone: string) => Promise<void>;
   soundMuted: boolean;
   setSoundMuted: (m: boolean) => void;
+  // Offline sync status
+  isOnline: boolean;
+  syncStatus: SyncStatus;
+  pendingSyncCount: number;
+  // New booking alert banner & push/sound settings
+  pendingBookingAlert: Booking | null;
+  dismissBookingAlert: (bookingId?: string) => void;
+  soundAlertsEnabled: boolean;
+  pushAlertsEnabled: boolean;
+  pushStatus: PushStatus;
+  vapidConfigured: boolean;
+  enablePushNotifications: () => Promise<{ ok: boolean; message: string }>;
+  toggleSoundAlerts: (enabled: boolean) => Promise<void>;
+  togglePushAlerts: (enabled: boolean) => Promise<void>;
+  sendTestNotification: () => Promise<void>;
+  // Review reminders & player thank-you card
+  lastPaidSession: LastCompletedSessionSummary | null;
+  clearLastPaidSession: () => void;
+  rateHavocApp: (rating: number, feedback?: string) => Promise<void>;
+  canSendReviewReminder: (cafeId: string, customerPhone?: string, customerId?: string) => boolean;
+  markReviewReminderSent: (cafeId: string, billId: string, customerPhone?: string, customerId?: string) => void;
   toasts: ToastItem[];
   pushToast: (text: string, tone?: ToastItem['tone']) => void;
   activeCafe: Cafe | null;
@@ -180,6 +234,7 @@ interface AppContextValue {
   addNotification: (n: Omit<AppNotification, 'id' | 'read' | 'createdAt'>) => void;
   // Owner Onboarding & Cafe Setup
   saveOwnerCafeBasics: (payload: Partial<Cafe> & { name: string }) => Cafe;
+  saveOnboardingProgress: (step: number, deferred?: boolean) => void;
   publishCafe: (cafeId: string) => void;
   updateCafeSetup: (patch: Partial<Cafe>) => void;
   // Stations CRUD
@@ -309,12 +364,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
   const [now, setNow] = useState<number>(() => Date.now());
   const [soundMuted, setSoundMuted] = useState<boolean>(false);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine
+  );
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>(() =>
+    typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'idle'
+  );
+  const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
+  const [pendingBookingAlert, setPendingBookingAlert] = useState<Booking | null>(null);
+  const [pushStatus, setPushStatus] = useState<PushStatus>(() => getNotificationPermissionState());
+  const [lastPaidSession, setLastPaidSessionState] = useState<LastCompletedSessionSummary | null>(() =>
+    loadLastPaidSession()
+  );
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authDefaultRole, setAuthDefaultRole] = useState<UserRole>('player');
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authErrorCode, setAuthErrorCode] = useState<string | null>(null);
   const [activePlayerStationId, setActivePlayerStationId] = useState<string>('');
   const soundMutedRef = useRef(soundMuted);
   soundMutedRef.current = soundMuted;
+  const soundAlertsEnabled = user?.soundAlertsEnabled !== false && !soundMuted;
+  const pushAlertsEnabled = user?.pushAlertsEnabled !== false;
+  const soundAlertsEnabledRef = useRef(soundAlertsEnabled);
+  soundAlertsEnabledRef.current = soundAlertsEnabled;
+  const authDefaultRoleRef = useRef(authDefaultRole);
+  authDefaultRoleRef.current = authDefaultRole;
 
   const pushToast = useCallback((text: string, tone: ToastItem['tone'] = 'default') => {
     const id = `t-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -403,10 +478,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setDb((prev) => ({
         ...prev,
         ...ownerData,
-        cafes: ownerData.cafes || prev.cafes,
-        stations: ownerData.stations || prev.stations,
-        bookings: ownerData.bookings || prev.bookings,
-        customers: (ownerData.customers || prev.customers).map((c) => ({
+        cafes: ownerData.cafes ? mergeByUpdatedAt(ownerData.cafes, prev.cafes.filter((c) => c.ownerId === profile.id)) : prev.cafes,
+        stations: ownerData.stations ? mergeByUpdatedAt(ownerData.stations, prev.stations) : prev.stations,
+        bills: ownerData.bills ? mergeByUpdatedAt(ownerData.bills, prev.bills) : prev.bills,
+        bookings: ownerData.bookings ? mergeByUpdatedAt(ownerData.bookings, prev.bookings) : prev.bookings,
+        customers: (ownerData.customers ? mergeByUpdatedAt(ownerData.customers, prev.customers) : prev.customers).map((c) => ({
           ...c,
           pastSessions: c.pastSessions || [],
           favouriteGames: c.favouriteGames || [],
@@ -442,8 +518,81 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
-  // Listen to Firebase Auth state changes
+  // Listen to Firebase Auth state changes AND handle returning mobile redirect sign-ins.
   useEffect(() => {
+    const PENDING_ROLE_KEY = 'havoc_pending_auth_role';
+    const applySignedInUser = async (fbUser: FirebaseUser, suggestedRole?: UserRole) => {
+      const remote = await fetchUserProfile(fbUser.uid);
+      if (remote) {
+        setUser(remote);
+        saveAuthUser(remote);
+        const needsRole = !remote.roleConfirmed;
+        setPendingRoleSelection(needsRole);
+        if (needsRole) {
+          setAuthModalOpen(true);
+        } else {
+          setAuthModalOpen(false);
+          const target: AppArea = remote.role === 'player' ? 'public' : 'owner';
+          setAreaState(target);
+          pushPathForArea(target);
+        }
+        await hydrateDataForUser(remote);
+      } else {
+        const chosenRole: UserRole =
+          suggestedRole === 'owner' || authDefaultRoleRef.current === 'owner' ? 'owner' : 'player';
+        const draft: AuthUser = {
+          id: fbUser.uid,
+          name: fbUser.displayName || fbUser.email?.split('@')[0] || 'Player',
+          email: fbUser.email || '',
+          photoURL: fbUser.photoURL || undefined,
+          phone: '',
+          role: chosenRole,
+          roleConfirmed: false,
+          favouriteGames: [],
+          totalHoursPlayed: 0,
+        };
+        setUser(draft);
+        saveAuthUser(draft);
+        setAuthDefaultRole(chosenRole);
+        setPendingRoleSelection(true);
+        setAuthModalOpen(true);
+      }
+    };
+
+    // Check if returning from a mobile Google sign-in redirect first.
+    getRedirectResult(auth)
+      .then(async (res) => {
+        if (!res?.user) return;
+        let savedRole: UserRole | undefined;
+        try {
+          const raw = sessionStorage.getItem(PENDING_ROLE_KEY);
+          if (raw === 'owner' || raw === 'player') savedRole = raw;
+          sessionStorage.removeItem(PENDING_ROLE_KEY);
+        } catch {
+          // ignore storage errors
+        }
+        setAuthError(null);
+        setAuthErrorCode(null);
+        await applySignedInUser(res.user, savedRole);
+      })
+      .catch((err: unknown) => {
+        const code = (err as { code?: string })?.code || '';
+        console.warn('Google redirect sign-in result error:', err);
+        if (code && code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
+          const host = typeof window !== 'undefined' ? window.location.hostname : '';
+          const friendly =
+            code === 'auth/unauthorized-domain'
+              ? `This domain (${host}) is not authorized in Firebase Authentication. Add it under Firebase Console → Authentication → Settings → Authorized domains.`
+              : code === 'auth/network-request-failed'
+              ? 'Network error during Google sign-in. Check your internet and try again.'
+              : 'Google sign-in could not finish on this browser. Please try again in Chrome or Safari.';
+          setAuthErrorCode(code);
+          setAuthError(friendly);
+          setAuthModalOpen(true);
+          pushToast(friendly, 'danger');
+        }
+      });
+
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       if (!fbUser) {
         setUser(null);
@@ -455,38 +604,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       try {
-        const remote = await fetchUserProfile(fbUser.uid);
-        if (remote) {
-          setUser(remote);
-          saveAuthUser(remote);
-          const needsRole = !remote.roleConfirmed;
-          setPendingRoleSelection(needsRole);
-          if (needsRole) {
-            setAuthModalOpen(true);
-          } else {
-            const target: AppArea = remote.role === 'player' ? 'public' : 'owner';
-            setAreaState(target);
-            pushPathForArea(target);
-          }
-          await hydrateDataForUser(remote);
-        } else {
-          // Brand new Google user — prompt role confirmation + consent line
-          const draft: AuthUser = {
-            id: fbUser.uid,
-            name: fbUser.displayName || fbUser.email?.split('@')[0] || 'Player',
-            email: fbUser.email || '',
-            photoURL: fbUser.photoURL || undefined,
-            phone: '',
-            role: authDefaultRole === 'owner' ? 'owner' : 'player',
-            roleConfirmed: false,
-            favouriteGames: [],
-            totalHoursPlayed: 0,
-          };
-          setUser(draft);
-          saveAuthUser(draft);
-          setPendingRoleSelection(true);
-          setAuthModalOpen(true);
+        let savedRole: UserRole | undefined;
+        try {
+          const raw = sessionStorage.getItem(PENDING_ROLE_KEY);
+          if (raw === 'owner' || raw === 'player') savedRole = raw;
+        } catch {
+          // ignore
         }
+        await applySignedInUser(fbUser, savedRole);
       } catch (err) {
         console.warn('Error loading Google user profile:', err);
       } finally {
@@ -494,7 +619,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     });
     return () => unsub();
-  }, [authDefaultRole, hydrateDataForUser]);
+  }, [hydrateDataForUser, pushToast]);
 
   const activeCafe: Cafe | null =
     user?.role === 'owner' || user?.role === 'staff'
@@ -519,9 +644,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         const stations = prev.stations.map((st) => {
           if (st.status !== 'running' || !st.session || st.session.billingMode !== 'prepaid') return st;
-          const elapsed = current - st.session.startedAt - st.session.totalPausedMs;
-          const totalAllowed = st.session.prepaidMinutes * 60 * 1000;
-          const remainingMs = totalAllowed - elapsed;
+          // Offline-safe calculation: always compute directly from explicit plannedEndAt or timestamps.
+          const plannedEnd =
+            st.session.plannedEndAt ??
+            st.session.startedAt + st.session.totalPausedMs + st.session.prepaidMinutes * 60 * 1000;
+          const remainingMs = plannedEnd - current;
           const remainingMin = remainingMs / 60000;
 
           if (remainingMs <= 0 && !st.session.alertOverFired) {
@@ -617,14 +744,365 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => clearInterval(timer);
   }, []);
 
-  // --- Google Authentication ---
+  // Offline / online monitoring & automatic queue flush with last-write-wins sync.
+  useEffect(() => {
+    const unsubQueue = subscribeOfflineQueueCount((count) => setPendingSyncCount(count));
+    let syncedTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const runFlush = async () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setIsOnline(false);
+        setSyncStatus('offline');
+        return;
+      }
+      setIsOnline(true);
+      setSyncStatus('syncing');
+      const result = await flushOfflineQueue();
+      if (result.remaining === 0) {
+        setSyncStatus(result.flushed > 0 ? 'synced' : 'idle');
+        if (result.flushed > 0) {
+          if (syncedTimer) clearTimeout(syncedTimer);
+          syncedTimer = setTimeout(() => setSyncStatus('idle'), 3500);
+        }
+      } else {
+        setSyncStatus('offline');
+      }
+    };
+
+    const handleOnline = () => {
+      void runFlush();
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+      setSyncStatus('offline');
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    if (navigator.onLine) void runFlush();
+
+    return () => {
+      unsubQueue();
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      if (syncedTimer) clearTimeout(syncedTimer);
+    };
+  }, []);
+
+  // Real-time owner booking listener: triggers banner + repeating 30s sound chime until opened.
+  useEffect(() => {
+    if (!user?.roleConfirmed || (user.role !== 'owner' && user.role !== 'staff')) return;
+    const ownerUid = user.role === 'owner' ? user.id : activeCafe?.ownerId;
+    if (!ownerUid) return;
+
+    const unsub = subscribeToOwnerBookings(
+      ownerUid,
+      (remoteBookings) => {
+        setDb((prev) => ({
+          ...prev,
+          bookings: mergeByUpdatedAt(remoteBookings, prev.bookings),
+        }));
+      },
+      (newBooking) => {
+        setPendingBookingAlert(newBooking);
+        if (soundAlertsEnabledRef.current) {
+          playNewBookingChime();
+        }
+        void showBrowserNotification(
+          `New booking from ${newBooking.customerName}`,
+          `${newBooking.stationType} · ${newBooking.date} ${formatHourLabel(newBooking.startHour)}`,
+          `havoc-booking-${newBooking.id}`
+        );
+      }
+    );
+    return () => unsub();
+  }, [activeCafe?.ownerId, user?.id, user?.role, user?.roleConfirmed]);
+
+  // Repeat booking notification sound every 30 seconds until owner views/dismisses the booking.
+  useEffect(() => {
+    if (!pendingBookingAlert || !soundAlertsEnabled) return;
+    const interval = setInterval(() => {
+      if (soundAlertsEnabledRef.current) {
+        playNewBookingChime();
+      }
+    }, 30000);
+    return () => clearInterval(interval);
+  }, [pendingBookingAlert, soundAlertsEnabled]);
+
+  // Listen to foreground FCM messages when app tab is open.
+  useEffect(() => {
+    let unsub: (() => void) | null = null;
+    void listenToForegroundPushMessages((title, body) => {
+      pushToast(`${title}: ${body}`, 'warning');
+      if (soundAlertsEnabledRef.current) {
+        playNewBookingChime();
+      }
+    }).then((fn) => {
+      unsub = fn;
+    });
+    return () => {
+      if (unsub) unsub();
+    };
+  }, [pushToast]);
+
+  const dismissBookingAlert = useCallback((bookingId?: string) => {
+    setPendingBookingAlert((prev) => {
+      if (!bookingId || !prev || prev.id === bookingId) return null;
+      return prev;
+    });
+  }, []);
+
+  const toggleSoundAlerts = useCallback(
+    async (enabled: boolean) => {
+      setSoundMuted(!enabled);
+      if (!user) return;
+      const updated: AuthUser = { ...user, soundAlertsEnabled: enabled };
+      setUser(updated);
+      saveAuthUser(updated);
+      try {
+        await saveUserProfile(updated);
+      } catch {
+        // non-fatal
+      }
+      pushToast(enabled ? 'Booking sound alerts ON' : 'Booking sound alerts muted', 'default');
+    },
+    [pushToast, user]
+  );
+
+  const togglePushAlerts = useCallback(
+    async (enabled: boolean) => {
+      if (!user) return;
+      const updated: AuthUser = { ...user, pushAlertsEnabled: enabled };
+      setUser(updated);
+      saveAuthUser(updated);
+      try {
+        await saveUserProfile(updated);
+      } catch {
+        // non-fatal
+      }
+      pushToast(enabled ? 'Push alerts preference ON' : 'Push alerts paused', 'default');
+    },
+    [pushToast, user]
+  );
+
+  const enablePushNotifications = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
+    const res = await requestPushToken();
+    setPushStatus(res.status);
+    if (user && (res.status === 'granted' || res.status === 'missing_vapid')) {
+      const existingTokens = user.fcmTokens || [];
+      const nextTokens =
+        res.token && !existingTokens.includes(res.token)
+          ? [...existingTokens.slice(-9), res.token]
+          : existingTokens;
+      const updated: AuthUser = {
+        ...user,
+        pushAlertsEnabled: true,
+        fcmTokens: nextTokens,
+      };
+      setUser(updated);
+      saveAuthUser(updated);
+      try {
+        await saveUserProfile(updated);
+      } catch {
+        // non-fatal
+      }
+      pushToast(res.message, res.token ? 'success' : 'warning');
+      return { ok: true, message: res.message };
+    }
+    pushToast(res.message, res.status === 'denied' ? 'danger' : 'warning');
+    return { ok: false, message: res.message };
+  }, [pushToast, user]);
+
+  const sendTestNotification = useCallback(async () => {
+    if (soundAlertsEnabled) playNewBookingChime();
+    const shown = await showBrowserNotification(
+      'HAVOC — Test Booking Alert',
+      'New booking notifications are working on this device.',
+      'havoc-test-notification'
+    );
+    pushToast(
+      shown
+        ? 'Test notification & chime sent!'
+        : 'Chime played! Enable browser notification permission for system popups.',
+      shown ? 'success' : 'warning'
+    );
+  }, [pushToast, soundAlertsEnabled]);
+
+  const clearLastPaidSession = useCallback(() => {
+    setLastPaidSessionState(null);
+    saveLastPaidSession(null);
+  }, []);
+
+  const rateHavocApp = useCallback(
+    async (rating: number, feedback?: string) => {
+      if (!lastPaidSession) return;
+      const updated: LastCompletedSessionSummary = {
+        ...lastPaidSession,
+        havocRating: rating,
+        havocFeedback: feedback?.trim() || undefined,
+      };
+      setLastPaidSessionState(updated);
+      saveLastPaidSession(updated);
+      if (user) {
+        await persistHavocRating({
+          id: `hr-${lastPaidSession.billId}-${Date.now()}`,
+          userId: user.id,
+          cafeId: lastPaidSession.cafeId,
+          cafeName: lastPaidSession.cafeName,
+          billId: lastPaidSession.billId,
+          rating,
+          feedback: updated.havocFeedback,
+          createdAt: Date.now(),
+        });
+      }
+      pushToast('Thanks for rating HAVOC!', 'success');
+    },
+    [lastPaidSession, pushToast, user]
+  );
+
+  const REVIEW_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+  const canSendReviewReminder = useCallback(
+    (cafeId: string, customerPhone?: string, customerId?: string): boolean => {
+      const cleanPhone = normalizePhone(customerPhone);
+      const cust = db.customers.find(
+        (c) =>
+          c.cafeId === cafeId &&
+          ((customerId && c.id === customerId) || (cleanPhone && normalizePhone(c.phone) === cleanPhone))
+      );
+      if (!cust?.lastReviewReminderAt) return true;
+      return Date.now() - cust.lastReviewReminderAt >= REVIEW_WEEK_MS;
+    },
+    [REVIEW_WEEK_MS, db.customers]
+  );
+
+  const markReviewReminderSent = useCallback(
+    (cafeId: string, billId: string, customerPhone?: string, customerId?: string) => {
+      const ts = Date.now();
+      const cleanPhone = normalizePhone(customerPhone);
+      setDb((prev) => {
+        const nextCafes = prev.cafes.map((c) => {
+          if (c.id !== cafeId) return c;
+          const up: Cafe = {
+            ...c,
+            reviewLinksSentCount: (c.reviewLinksSentCount || 0) + 1,
+            updatedAt: ts,
+          };
+          void persistCafe(up);
+          return up;
+        });
+        const nextCustomers = prev.customers.map((c) => {
+          if (c.cafeId !== cafeId) return c;
+          const matched =
+            (customerId && c.id === customerId) ||
+            (cleanPhone && normalizePhone(c.phone) === cleanPhone);
+          if (!matched) return c;
+          const up: Customer = { ...c, lastReviewReminderAt: ts, updatedAt: ts };
+          void persistCafeSubdoc(cafeId, 'customers', up);
+          return up;
+        });
+        const nextBills = prev.bills.map((b) => {
+          if (b.id !== billId) return b;
+          const up: BillRecord = { ...b, reviewReminderSentAt: ts, updatedAt: ts };
+          void persistCafeSubdoc(cafeId, 'bills', up);
+          return up;
+        });
+        return { ...prev, cafes: nextCafes, customers: nextCustomers, bills: nextBills };
+      });
+      pushToast('WhatsApp review reminder logged (7-day cap active)', 'success');
+    },
+    [pushToast]
+  );
+
+  // --- Google Authentication (Mobile + PWA + In-App Browser Safe) ---
+  const clearAuthError = useCallback(() => {
+    setAuthError(null);
+    setAuthErrorCode(null);
+  }, []);
+
+  const signInWithGoogleRedirect = useCallback(
+    async (suggestedRole: UserRole = 'player') => {
+      const targetRole: UserRole = suggestedRole === 'owner' ? 'owner' : 'player';
+      setAuthDefaultRole(targetRole);
+      setAuthError(null);
+      setAuthErrorCode(null);
+      try {
+        sessionStorage.setItem('havoc_pending_auth_role', targetRole);
+      } catch {
+        // ignore storage errors
+      }
+      setAuthLoading(true);
+      try {
+        await signInWithRedirect(auth, googleProvider);
+      } catch (err: unknown) {
+        const code = (err as { code?: string })?.code || '';
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        const friendly =
+          code === 'auth/unauthorized-domain'
+            ? `This domain (${host}) is not authorized in Firebase Authentication. Add it under Authorized domains.`
+            : code === 'auth/network-request-failed'
+            ? 'Network error. Check your mobile data or Wi-Fi and try again.'
+            : 'Could not start Google sign-in. Try opening this link in Chrome or Safari.';
+        setAuthErrorCode(code || 'redirect_failed');
+        setAuthError(friendly);
+        pushToast(friendly, 'danger');
+        setAuthLoading(false);
+      }
+    },
+    [pushToast]
+  );
+
   const signInWithGoogle = useCallback(
     async (suggestedRole: UserRole = 'player') => {
-      setAuthDefaultRole(suggestedRole);
+      const targetRole: UserRole = suggestedRole === 'owner' ? 'owner' : 'player';
+      setAuthDefaultRole(targetRole);
+      setAuthError(null);
+      setAuthErrorCode(null);
+
+      const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+      const isInAppWebView = /FBAN|FBAV|Instagram|WhatsApp|Line\/|Twitter|Snapchat|; wv\)/i.test(ua);
+      const isStandalonePWA =
+        typeof window !== 'undefined' &&
+        (window.matchMedia('(display-mode: standalone)').matches ||
+          (window.navigator as unknown as { standalone?: boolean }).standalone === true);
+      const isInsideIframe = (() => {
+        try {
+          return typeof window !== 'undefined' && window.self !== window.top;
+        } catch {
+          return true;
+        }
+      })();
+
+      // Google blocks OAuth inside embedded in-app browsers (WhatsApp/Instagram WebView).
+      if (isInAppWebView) {
+        const msg =
+          'Google sign-in is blocked inside in-app browsers. Tap "Copy link" below and open HAVOC in Chrome or Safari.';
+        setAuthErrorCode('in_app_browser');
+        setAuthError(msg);
+        pushToast('Open HAVOC in Chrome or Safari to sign in with Google.', 'warning');
+        return;
+      }
+
+      // On installed home-screen PWAs (not inside an iframe), popups often fail; use redirect directly.
+      if (isStandalonePWA && !isInsideIframe) {
+        await signInWithGoogleRedirect(targetRole);
+        return;
+      }
+
+      try {
+        sessionStorage.setItem('havoc_pending_auth_role', targetRole);
+      } catch {
+        // ignore
+      }
+
       setAuthLoading(true);
       try {
         const result = await signInWithPopup(auth, googleProvider);
         const fbUser = result.user;
+        try {
+          sessionStorage.removeItem('havoc_pending_auth_role');
+        } catch {
+          // ignore
+        }
         const remote = await fetchUserProfile(fbUser.uid);
         if (remote && remote.roleConfirmed) {
           setUser(remote);
@@ -643,7 +1121,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             email: fbUser.email || '',
             photoURL: fbUser.photoURL || undefined,
             phone: '',
-            role: suggestedRole === 'owner' ? 'owner' : 'player',
+            role: targetRole,
             roleConfirmed: false,
             favouriteGames: [],
             totalHoursPlayed: 0,
@@ -654,15 +1132,53 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setAuthModalOpen(true);
         }
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : 'Google sign-in cancelled.';
-        if (!msg.includes('popup-closed-by-user')) {
-          pushToast('Could not complete Google sign-in. Please allow popups and try again.', 'danger');
+        const code = (err as { code?: string })?.code || '';
+        const msg = err instanceof Error ? err.message : '';
+        console.warn('Google popup sign-in error:', code, msg);
+
+        if (code === 'auth/popup-closed-by-user' || msg.includes('popup-closed-by-user')) {
+          return;
         }
+
+        // Automatically switch to redirect sign-in on phones / blocked popups (outside iframes).
+        const shouldFallbackToRedirect =
+          !isInsideIframe &&
+          (code === 'auth/popup-blocked' ||
+            code === 'auth/operation-not-supported-in-this-environment' ||
+            code === 'auth/cancelled-popup-request' ||
+            code === 'auth/internal-error' ||
+            msg.includes('popup-blocked'));
+
+        if (shouldFallbackToRedirect) {
+          pushToast('Popup blocked on phone — switching to Google sign-in page...', 'warning');
+          try {
+            await signInWithRedirect(auth, googleProvider);
+            return;
+          } catch (redirectErr) {
+            console.warn('Redirect fallback failed:', redirectErr);
+          }
+        }
+
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        const friendly =
+          code === 'auth/unauthorized-domain'
+            ? `This domain (${host}) is not allowed in Firebase Authentication yet. Add it in Firebase Console → Authentication → Settings → Authorized domains.`
+            : code === 'auth/network-request-failed'
+            ? 'Network error. Please check your internet connection and try again.'
+            : code === 'auth/popup-blocked'
+            ? 'Popup was blocked by your browser. Tap "Sign in without popup" below or allow popups.'
+            : code === 'auth/operation-not-supported-in-this-environment'
+            ? 'This browser blocked the sign-in popup. Tap "Sign in without popup" below or open in Chrome/Safari.'
+            : 'Could not complete Google sign-in. Tap "Sign in without popup" below or open HAVOC in Chrome/Safari.';
+
+        setAuthErrorCode(code || 'popup_failed');
+        setAuthError(friendly);
+        pushToast(friendly, 'danger');
       } finally {
         setAuthLoading(false);
       }
     },
-    [hydrateDataForUser, pushToast]
+    [hydrateDataForUser, pushToast, signInWithGoogleRedirect]
   );
 
   const confirmUserRole = useCallback(
@@ -872,12 +1388,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [activeCafe, pushToast, user]
   );
 
+  const saveOnboardingProgress = useCallback(
+    (step: number, deferred = false) => {
+      if (!activeCafe) return;
+      const updated: Cafe = {
+        ...activeCafe,
+        onboardingStep: Math.max(1, Math.min(6, step)),
+        onboardingDeferred: deferred,
+        updatedAt: Date.now(),
+      };
+      setDb((prev) => ({
+        ...prev,
+        cafes: prev.cafes.map((c) => (c.id === activeCafe.id ? updated : c)),
+      }));
+      void persistCafe(updated);
+      if (deferred) {
+        pushToast('Progress saved! Resume anytime from your dashboard checklist.', 'success');
+      }
+    },
+    [activeCafe, pushToast]
+  );
+
   const publishCafe = useCallback(
     (cafeId: string) => {
       setDb((prev) => {
         const cafes = prev.cafes.map((c) => {
           if (c.id !== cafeId) return c;
-          const updated = { ...c, isPublished: true };
+          const updated: Cafe = {
+            ...c,
+            isPublished: true,
+            onboardingStep: 6,
+            onboardingDeferred: false,
+            updatedAt: Date.now(),
+          };
           void persistCafe(updated);
           return updated;
         });
@@ -891,7 +1434,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const updateCafeSetup = useCallback(
     (patch: Partial<Cafe>) => {
       if (!activeCafe) return;
-      const updated = { ...activeCafe, ...patch };
+      const updated: Cafe = { ...activeCafe, ...patch, updatedAt: Date.now() };
       setDb((prev) => ({
         ...prev,
         cafes: prev.cafes.map((c) => (c.id === activeCafe.id ? updated : c)),
@@ -1265,10 +1808,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
         void persistCafeSubdoc(st.cafeId, 'customers', updatedCustomer);
 
+        const startedAtMs = Date.now();
+        const resolvedPrepaidMin = opts.billingMode === 'prepaid' ? opts.prepaidMinutes : 0;
         const updatedStation: Station = {
           ...st,
           hourlyRate: rate,
           status: 'running',
+          updatedAt: startedAtMs,
           session: {
             id: sessionId,
             customerId: updatedCustomer.id,
@@ -1284,9 +1830,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             framesPlayed: resolvedChargeUnit === 'per_frame' ? 1 : undefined,
             playersCount: opts.playersCount,
             hourlyRate: rate,
-            startedAt: Date.now(),
+            startedAt: startedAtMs,
             totalPausedMs: 0,
-            prepaidMinutes: opts.billingMode === 'prepaid' ? opts.prepaidMinutes : 0,
+            prepaidMinutes: resolvedPrepaidMin,
+            plannedEndAt:
+              opts.billingMode === 'prepaid' ? startedAtMs + resolvedPrepaidMin * 60 * 1000 : undefined,
+            updatedAt: startedAtMs,
             foodItems: [],
           },
         };
@@ -1333,11 +1882,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ...prev,
       stations: prev.stations.map((s) => {
         if (s.id !== stationId || !s.session || s.status !== 'paused') return s;
-        const pausedDelta = s.session.pausedAt ? Date.now() - s.session.pausedAt : 0;
+        const nowMs = Date.now();
+        const pausedDelta = s.session.pausedAt ? nowMs - s.session.pausedAt : 0;
+        const totalPausedMs = s.session.totalPausedMs + pausedDelta;
+        const plannedEndAt =
+          s.session.billingMode === 'prepaid'
+            ? s.session.startedAt + totalPausedMs + s.session.prepaidMinutes * 60 * 1000
+            : undefined;
         const up: Station = {
           ...s,
           status: 'running',
-          session: { ...s.session, pausedAt: undefined, totalPausedMs: s.session.totalPausedMs + pausedDelta },
+          updatedAt: nowMs,
+          session: {
+            ...s.session,
+            pausedAt: undefined,
+            totalPausedMs,
+            plannedEndAt,
+            updatedAt: nowMs,
+          },
         };
         void persistCafeSubdoc(up.cafeId, 'stations', up);
         return up;
@@ -1404,14 +1966,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...prev,
         stations: prev.stations.map((s) => {
           if (s.id !== stationId || !s.session) return s;
+          const nowMs = Date.now();
           const currentPrepaid = s.session.billingMode === 'prepaid' ? s.session.prepaidMinutes : 60;
+          const nextPrepaid = currentPrepaid + extraMinutes;
+          const plannedEndAt = s.session.startedAt + s.session.totalPausedMs + nextPrepaid * 60 * 1000;
           const up: Station = {
             ...s,
             status: s.status === 'paused' ? 'paused' : 'running',
+            updatedAt: nowMs,
             session: {
               ...s.session,
               billingMode: 'prepaid',
-              prepaidMinutes: currentPrepaid + extraMinutes,
+              prepaidMinutes: nextPrepaid,
+              plannedEndAt,
+              updatedAt: nowMs,
               alert10Fired: false,
               alert5Fired: false,
               alertOverFired: false,
@@ -1460,23 +2028,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ...prev,
       stations: prev.stations.map((s) => {
         if (s.id !== stationId || !s.session) return s;
+        const nowMs = Date.now();
         const prepaid = Math.max(s.session.prepaidMinutes || 60, 30);
         const targetElapsedMs = (prepaid - targetMinutesLeft) * 60 * 1000;
-        return {
+        const up: Station = {
           ...s,
           status: 'running',
+          updatedAt: nowMs,
           session: {
             ...s.session,
             billingMode: 'prepaid',
             prepaidMinutes: prepaid,
-            startedAt: Date.now() - targetElapsedMs,
+            startedAt: nowMs - targetElapsedMs,
+            plannedEndAt: nowMs + targetMinutesLeft * 60 * 1000,
             pausedAt: undefined,
             totalPausedMs: 0,
+            updatedAt: nowMs,
             alert10Fired: false,
             alert5Fired: false,
             alertOverFired: false,
           },
         };
+        void persistCafeSubdoc(up.cafeId, 'stations', up);
+        return up;
       }),
     }));
   }, []);
@@ -1624,7 +2198,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             createdAt: nowMs,
           };
           updatedNotifications.unshift(notif);
-          if (notif.cafeOwnerId) void persistNotification(notif);
+          if (notif.cafeOwnerId) {
+            void persistNotification(notif);
+            void persistPushEvent({
+              id: `pe-new-${booking.id}`,
+              cafeOwnerId: notif.cafeOwnerId,
+              cafeId: booking.cafeId,
+              type: 'booking_created',
+              bookingId: booking.id,
+              title: `New booking from ${booking.customerName}`,
+              body: `${booking.stationType}, ${booking.date} ${formatHourLabel(booking.startHour)}`,
+              createdAt: nowMs,
+            });
+          }
         }
         const nextBookings = [booking, ...prev.bookings];
         const nextStationsRaw = prev.stations.map((st) => {
@@ -1672,7 +2258,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           read: false,
           createdAt: Date.now(),
         };
-        if (notif.cafeOwnerId) void persistNotification(notif);
+        if (notif.cafeOwnerId) {
+          void persistNotification(notif);
+          void persistPushEvent({
+            id: `pe-shot-${bk.id}-${Date.now()}`,
+            cafeOwnerId: notif.cafeOwnerId,
+            cafeId: bk.cafeId,
+            type: 'screenshot_uploaded',
+            bookingId: bk.id,
+            title: `Payment screenshot from ${bk.customerName}`,
+            body: `Check UPI app for Booking ID ${bk.id} to confirm payment.`,
+            createdAt: Date.now(),
+          });
+        }
 
         return {
           ...prev,
@@ -1744,10 +2342,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const updatedBk: Booking = {
           ...bk,
           status,
+          updatedAt: Date.now(),
           refundedAt: status === 'refunded' ? Date.now() : bk.refundedAt,
           holdExpiresAt: status === 'pending_payment' ? bk.holdExpiresAt : undefined,
         };
         void persistBookingAndHold(updatedBk);
+        if (status === 'cancelled' && bk.cafeOwnerId) {
+          void persistPushEvent({
+            id: `pe-cancel-${bk.id}-${Date.now()}`,
+            cafeOwnerId: bk.cafeOwnerId,
+            cafeId: bk.cafeId,
+            type: 'booking_cancelled',
+            bookingId: bk.id,
+            title: `Booking cancelled: ${bk.customerName}`,
+            body: `${bk.stationType} on ${bk.date} at ${formatHourLabel(bk.startHour)} was cancelled.`,
+            createdAt: Date.now(),
+          });
+        }
 
         const nextBookings = prev.bookings.map((b) => (b.id === bookingId ? updatedBk : b));
         const nextSlotHolds = prev.slotHolds.map((h) =>
@@ -1864,11 +2475,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const nextBookings = prev.bookings.map((b) => (b.id === bookingId ? updatedBk : b));
         const startedStations = prev.stations.map((s) => {
           if (s.id !== targetId) return s;
+          const startedAtMs = Date.now();
           const up: Station = {
             ...s,
             status: 'running',
             hourlyRate: derivedRate,
             nextBookingText: undefined,
+            updatedAt: startedAtMs,
             session: {
               id: sessionId,
               customerId: updatedCustomer.id,
@@ -1888,9 +2501,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               billingMode: 'prepaid',
               billingUnit: chargeUnit === 'per_minute' ? 'per_minute' : 'hourly',
               hourlyRate: derivedRate,
-              startedAt: Date.now(),
+              startedAt: startedAtMs,
               totalPausedMs: 0,
               prepaidMinutes,
+              plannedEndAt: startedAtMs + prepaidMinutes * 60 * 1000,
+              updatedAt: startedAtMs,
               foodItems: (bk.preOrderItems || []).map((fi) => ({ ...fi })),
             },
           };
@@ -1946,6 +2561,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     (bill: Omit<BillRecord, 'id' | 'createdAt'>, stationIdToClear?: string): BillRecord => {
       const clearedStation = stationIdToClear ? db.stations.find((s) => s.id === stationIdToClear) : undefined;
       const sess = clearedStation?.session;
+      const nowTs = Date.now();
       const record: BillRecord = {
         ...bill,
         sessionId: bill.sessionId || sess?.id,
@@ -1953,9 +2569,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         customerUserId: bill.customerUserId || sess?.customerUserId,
         customerEmail: bill.customerEmail || sess?.customerEmail,
         id: `BILL-${Math.floor(1000 + Math.random() * 8999)}`,
-        createdAt: Date.now(),
+        createdAt: nowTs,
+        updatedAt: nowTs,
       };
       void persistCafeSubdoc(record.cafeId, 'bills', record);
+
+      const cafeMeta = db.cafes.find((c) => c.id === record.cafeId);
+      const summary: LastCompletedSessionSummary = {
+        billId: record.id,
+        cafeId: record.cafeId,
+        cafeName: cafeMeta?.name || 'HAVOC Cafe',
+        cafeGoogleReviewLink: cafeMeta?.googleReviewLink,
+        stationCode: record.stationCode,
+        customerName: record.customerName,
+        customerPhone: record.customerPhone,
+        total: record.total,
+        endedAt: nowTs,
+      };
+      setLastPaidSessionState(summary);
+      saveLastPaidSession(summary);
 
       setDb((prev) => {
         const todayLabel = new Date().toLocaleDateString('en-US', { month: 'short', day: '2-digit' });
@@ -2696,14 +3328,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         user,
         authReady,
         authLoading,
+        authError,
+        authErrorCode,
+        clearAuthError,
         pendingRoleSelection,
         signInWithGoogle,
+        signInWithGoogleRedirect,
         confirmUserRole,
         logout,
         deleteAccount,
         saveUserPhone,
         soundMuted,
         setSoundMuted,
+        isOnline,
+        syncStatus,
+        pendingSyncCount,
+        pendingBookingAlert,
+        dismissBookingAlert,
+        soundAlertsEnabled,
+        pushAlertsEnabled,
+        pushStatus,
+        vapidConfigured: isVapidConfigured(),
+        enablePushNotifications,
+        toggleSoundAlerts,
+        togglePushAlerts,
+        sendTestNotification,
+        lastPaidSession,
+        clearLastPaidSession,
+        rateHavocApp,
+        canSendReviewReminder,
+        markReviewReminderSent,
         toasts,
         pushToast,
         activeCafe,
@@ -2715,6 +3369,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         markAllNotificationsRead,
         addNotification,
         saveOwnerCafeBasics,
+        saveOnboardingProgress,
         publishCafe,
         updateCafeSetup,
         addStation,
