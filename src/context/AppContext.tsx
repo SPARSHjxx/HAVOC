@@ -31,6 +31,7 @@ import {
   LastCompletedSessionSummary,
   MenuItem,
   Offer,
+  PlayerLocation,
   PublicFollowerRef,
   RateSlot,
   Review,
@@ -50,11 +51,13 @@ import {
   loadEntryChoice,
   loadLanguage,
   loadLastPaidSession,
+  loadPlayerLocation,
   saveAuthUser,
   saveDatabase,
   saveEntryChoice,
   saveLanguage,
   saveLastPaidSession,
+  savePlayerLocation,
   createEmptyDatabase,
 } from '../services/storage';
 import { auth, googleProvider } from '../services/firebase';
@@ -112,6 +115,13 @@ import {
   slugify,
   validateBookingSlotTime,
 } from '../services/integrations';
+import {
+  findNearestCityPreset,
+  getDistanceToCafeKm,
+  getValidCoordinates,
+  hasValidCoordinates,
+  requestCurrentGPSPosition,
+} from '../services/location';
 
 function syncStationsWithBookings(stations: Station[], bookings: Booking[], todayISO: string): Station[] {
   return stations.map((st) => {
@@ -347,6 +357,14 @@ interface AppContextValue {
   }) => void;
   activePlayerStationId: string;
   setActivePlayerStationId: (id: string) => void;
+  // Player Live Location & Distance
+  playerLocation: PlayerLocation | null;
+  locationLoading: boolean;
+  locationError: string | null;
+  detectPlayerLiveLocation: () => Promise<PlayerLocation | null>;
+  setManualPlayerLocation: (label: string, lat: number, lng: number, city?: string) => void;
+  clearPlayerLocation: () => void;
+  getCafeDistanceKm: (cafe: Pick<Cafe, 'lat' | 'lng'>) => number | null;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -358,6 +376,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [user, setUser] = useState<AuthUser | null>(() => loadAuthUser());
   const [authReady, setAuthReady] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
+  const [playerLocation, setPlayerLocationState] = useState<PlayerLocation | null>(() => loadPlayerLocation());
+  const [locationLoading, setLocationLoading] = useState(false);
+  const [locationError, setLocationError] = useState<string | null>(null);
   const [pendingRoleSelection, setPendingRoleSelection] = useState(false);
   const [area, setAreaState] = useState<AppArea>(() =>
     getInitialAreaFromPath(loadEntryChoice(), loadAuthUser())
@@ -1317,9 +1338,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     (payload: Partial<Cafe> & { name: string }): Cafe => {
       const existing = activeCafe;
       if (existing) {
+        const nextLat = payload.lat !== undefined ? payload.lat : existing.lat;
+        const nextLng = payload.lng !== undefined ? payload.lng : existing.lng;
+        const nextCoords = getValidCoordinates(nextLat, nextLng);
+        const autoMapLink =
+          payload.mapLink ||
+          (nextCoords
+            ? `https://www.google.com/maps/search/?api=1&query=${nextCoords.lat.toFixed(6)},${nextCoords.lng.toFixed(6)}`
+            : existing.mapLink);
         const updated: Cafe = {
           ...existing,
           ...payload,
+          mapLink: autoMapLink,
           slug: slugify(payload.name),
           logoText: (payload.logoText || payload.name.slice(0, 2)).toUpperCase(),
         };
@@ -1346,9 +1376,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         address: payload.address || '',
         area: payload.area || '',
         city: payload.city || '',
-        mapLink:
-          payload.mapLink ||
-          `https://maps.google.com/?q=${encodeURIComponent(`${payload.name} ${payload.area || ''} ${payload.city || ''}`)}`,
+        mapLink: (() => {
+          if (payload.mapLink) return payload.mapLink;
+          const coords = getValidCoordinates(payload.lat, payload.lng);
+          if (coords) {
+            return `https://www.google.com/maps/search/?api=1&query=${coords.lat.toFixed(6)},${coords.lng.toFixed(6)}`;
+          }
+          return `https://maps.google.com/?q=${encodeURIComponent(`${payload.name} ${payload.area || ''} ${payload.city || ''}`)}`;
+        })(),
+        lat: payload.lat,
+        lng: payload.lng,
+        locationLabel: payload.locationLabel,
         distanceKm: 0,
         phone: payload.phone || user?.phone || '',
         workingHours: payload.workingHours || '10:00 AM – 11:00 PM',
@@ -1434,7 +1472,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const updateCafeSetup = useCallback(
     (patch: Partial<Cafe>) => {
       if (!activeCafe) return;
-      const updated: Cafe = { ...activeCafe, ...patch, updatedAt: Date.now() };
+      const nextLat = patch.lat !== undefined ? patch.lat : activeCafe.lat;
+      const nextLng = patch.lng !== undefined ? patch.lng : activeCafe.lng;
+      const nextCoords = getValidCoordinates(nextLat, nextLng);
+      const nextMapLink =
+        patch.mapLink !== undefined
+          ? patch.mapLink
+          : nextCoords && (patch.lat !== undefined || patch.lng !== undefined)
+          ? `https://www.google.com/maps/search/?api=1&query=${nextCoords.lat.toFixed(6)},${nextCoords.lng.toFixed(6)}`
+          : activeCafe.mapLink;
+      const updated: Cafe = { ...activeCafe, ...patch, mapLink: nextMapLink, updatedAt: Date.now() };
       setDb((prev) => ({
         ...prev,
         cafes: prev.cafes.map((c) => (c.id === activeCafe.id ? updated : c)),
@@ -1443,6 +1490,71 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       pushToast('Cafe settings saved', 'success');
     },
     [activeCafe, pushToast]
+  );
+
+  const detectPlayerLiveLocation = useCallback(async (): Promise<PlayerLocation | null> => {
+    setLocationLoading(true);
+    setLocationError(null);
+    try {
+      const pos = await requestCurrentGPSPosition();
+      const nearestCity = findNearestCityPreset(pos.lat, pos.lng);
+      const nextLoc: PlayerLocation = {
+        lat: pos.lat,
+        lng: pos.lng,
+        label: nearestCity ? `Live GPS · Near ${nearestCity.name}` : 'Live GPS location',
+        city: nearestCity?.name,
+        source: 'gps',
+        updatedAt: Date.now(),
+      };
+      setPlayerLocationState(nextLoc);
+      savePlayerLocation(nextLoc);
+      pushToast(
+        nearestCity
+          ? `Live location detected near ${nearestCity.name}. Showing nearest cafes first!`
+          : 'Live location detected. Showing nearest cafes first!',
+        'success'
+      );
+      return nextLoc;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not detect your live location.';
+      setLocationError(msg);
+      pushToast(msg, 'warning');
+      return null;
+    } finally {
+      setLocationLoading(false);
+    }
+  }, [pushToast]);
+
+  const setManualPlayerLocation = useCallback(
+    (label: string, lat: number, lng: number, city?: string) => {
+      if (!hasValidCoordinates(lat, lng)) return;
+      const nextLoc: PlayerLocation = {
+        lat,
+        lng,
+        label,
+        city: city || label,
+        source: 'manual',
+        updatedAt: Date.now(),
+      };
+      setLocationError(null);
+      setPlayerLocationState(nextLoc);
+      savePlayerLocation(nextLoc);
+      pushToast(`Location set to ${label}. Showing nearest cafes first!`, 'success');
+    },
+    [pushToast]
+  );
+
+  const clearPlayerLocation = useCallback(() => {
+    setLocationError(null);
+    setPlayerLocationState(null);
+    savePlayerLocation(null);
+  }, []);
+
+  const getCafeDistanceKm = useCallback(
+    (cafe: Pick<Cafe, 'lat' | 'lng'>): number | null => {
+      return getDistanceToCafeKm(cafe, playerLocation);
+    },
+    [playerLocation]
   );
 
   // --- Stations CRUD ---
@@ -3426,6 +3538,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         submitReview,
         activePlayerStationId,
         setActivePlayerStationId,
+        playerLocation,
+        locationLoading,
+        locationError,
+        detectPlayerLiveLocation,
+        setManualPlayerLocation,
+        clearPlayerLocation,
+        getCafeDistanceKm,
       }}
     >
       {children}

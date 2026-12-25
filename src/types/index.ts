@@ -83,6 +83,9 @@ export interface Cafe {
   area: string;
   city: string;
   mapLink: string;
+  lat?: number;
+  lng?: number;
+  locationLabel?: string;
   distanceKm: number;
   phone: string;
   workingHours: string;
@@ -487,6 +490,15 @@ export interface SlotHold {
   durationHours: number;
   status: BookingStatus;
   holdExpiresAt?: number;
+}
+
+export interface PlayerLocation {
+  lat: number;
+  lng: number;
+  label?: string;
+  city?: string;
+  source: 'gps' | 'manual';
+  updatedAt: number;
 }
 
 export interface AppDatabase {

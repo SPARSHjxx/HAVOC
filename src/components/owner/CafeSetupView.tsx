@@ -9,6 +9,7 @@ import {
 } from '../../services/integrations';
 import { UpiQrCard } from '../shared/UpiQrCard';
 import { SlotRatesEditor } from './SlotRatesEditor';
+import { CafeLocationPicker } from '../shared/GoogleMapComponents';
 
 const ACCENT_PRESETS = ['#FF8A00', '#22D3EE', '#34D399', '#FBBF24', '#A78BFA', '#FB7185'];
 
@@ -29,6 +30,9 @@ export const CafeSetupView: React.FC<CafeSetupViewProps> = ({ onNavigate }) => {
   const [address, setAddress] = useState(activeCafe.address);
   const [area, setArea] = useState(activeCafe.area);
   const [city, setCity] = useState(activeCafe.city);
+  const [lat, setLat] = useState<number | undefined>(activeCafe.lat);
+  const [lng, setLng] = useState<number | undefined>(activeCafe.lng);
+  const [mapLink, setMapLink] = useState(activeCafe.mapLink || '');
   const [workingHours, setWorkingHours] = useState(activeCafe.workingHours);
   const [upiId, setUpiId] = useState(activeCafe.upiId);
   const [paymentQrImage, setPaymentQrImage] = useState(activeCafe.paymentQrImage || '');
@@ -86,6 +90,9 @@ export const CafeSetupView: React.FC<CafeSetupViewProps> = ({ onNavigate }) => {
       address,
       area,
       city,
+      lat,
+      lng,
+      mapLink: mapLink.trim(),
       workingHours,
       upiId,
       paymentQrImage: paymentQrImage || undefined,
@@ -181,6 +188,20 @@ export const CafeSetupView: React.FC<CafeSetupViewProps> = ({ onNavigate }) => {
               className="rounded-lg border border-[#262626] bg-[#0A0A0A] px-3 py-2 text-xs text-[#FFFFFF]"
             />
           </div>
+
+          <CafeLocationPicker
+            lat={lat}
+            lng={lng}
+            mapLink={mapLink}
+            cityHint={city}
+            areaHint={area}
+            cafeName={name}
+            onChange={(next) => {
+              setLat(next.lat);
+              setLng(next.lng);
+              if (next.mapLink !== undefined) setMapLink(next.mapLink);
+            }}
+          />
 
           <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-[#262626]">
             <div className="flex items-center gap-2">

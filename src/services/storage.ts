@@ -4,13 +4,14 @@
  * localStorage caches entry preference ('players' | 'owners'), language, and offline snapshot.
  */
 
-import { AppDatabase, AuthUser, Language, LastCompletedSessionSummary } from '../types';
+import { AppDatabase, AuthUser, Language, LastCompletedSessionSummary, PlayerLocation } from '../types';
 
 const DB_KEY = 'havoc_db_v1';
 const AUTH_KEY = 'havoc_auth_v1';
 const LANG_KEY = 'havoc_lang_v1';
 const ENTRY_KEY = 'havoc_entry_choice_v1';
 const LAST_PAID_SESSION_KEY = 'havoc_last_paid_session_v1';
+const PLAYER_LOCATION_KEY = 'havoc_player_location_v1';
 
 export type EntryChoice = 'players' | 'owners';
 
@@ -147,6 +148,38 @@ export function saveLastPaidSession(summary: LastCompletedSessionSummary | null)
       localStorage.setItem(LAST_PAID_SESSION_KEY, JSON.stringify(summary));
     } else {
       localStorage.removeItem(LAST_PAID_SESSION_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function loadPlayerLocation(): PlayerLocation | null {
+  try {
+    const raw = localStorage.getItem(PLAYER_LOCATION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PlayerLocation;
+    if (
+      parsed &&
+      typeof parsed.lat === 'number' &&
+      typeof parsed.lng === 'number' &&
+      Number.isFinite(parsed.lat) &&
+      Number.isFinite(parsed.lng)
+    ) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function savePlayerLocation(location: PlayerLocation | null): void {
+  try {
+    if (location) {
+      localStorage.setItem(PLAYER_LOCATION_KEY, JSON.stringify(location));
+    } else {
+      localStorage.removeItem(PLAYER_LOCATION_KEY);
     }
   } catch {
     // ignore

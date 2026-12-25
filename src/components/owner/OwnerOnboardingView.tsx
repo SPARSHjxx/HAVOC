@@ -28,6 +28,7 @@ import {
 import { SlotRatesEditor } from './SlotRatesEditor';
 import { UpiQrCard } from '../shared/UpiQrCard';
 import { PWAInstallButton } from '../shared/PWAInstallButton';
+import { CafeLocationPicker } from '../shared/GoogleMapComponents';
 
 interface OwnerOnboardingViewProps {
   onPublished: () => void;
@@ -162,6 +163,9 @@ export const OwnerOnboardingView: React.FC<OwnerOnboardingViewProps> = ({ onPubl
   const [address, setAddress] = useState(activeCafe?.address || '');
   const [area, setArea] = useState(activeCafe?.area || '');
   const [city, setCity] = useState(activeCafe?.city || '');
+  const [lat, setLat] = useState<number | undefined>(activeCafe?.lat);
+  const [lng, setLng] = useState<number | undefined>(activeCafe?.lng);
+  const [mapLink, setMapLink] = useState(activeCafe?.mapLink || '');
   const [workingHours, setWorkingHours] = useState(activeCafe?.workingHours || '10:00 AM – 11:00 PM');
 
   // Step 2: Bulk add stations
@@ -217,6 +221,9 @@ export const OwnerOnboardingView: React.FC<OwnerOnboardingViewProps> = ({ onPubl
         address: address.trim(),
         area: area.trim(),
         city: city.trim(),
+        lat,
+        lng,
+        mapLink: mapLink.trim() || undefined,
         workingHours: workingHours.trim() || '10:00 AM – 11:00 PM',
         onboardingStep: step,
         onboardingDeferred: true,
@@ -303,6 +310,9 @@ export const OwnerOnboardingView: React.FC<OwnerOnboardingViewProps> = ({ onPubl
       address: address.trim(),
       area: area.trim(),
       city: city.trim(),
+      lat,
+      lng,
+      mapLink: mapLink.trim() || undefined,
       workingHours: workingHours.trim() || '10:00 AM – 11:00 PM',
       onboardingStep: 2,
       onboardingDeferred: false,
@@ -615,6 +625,21 @@ export const OwnerOnboardingView: React.FC<OwnerOnboardingViewProps> = ({ onPubl
                 />
               </div>
             </div>
+
+            <CafeLocationPicker
+              lat={lat}
+              lng={lng}
+              mapLink={mapLink}
+              cityHint={city}
+              areaHint={area}
+              cafeName={name}
+              isHi={isHi}
+              onChange={(next) => {
+                setLat(next.lat);
+                setLng(next.lng);
+                if (next.mapLink !== undefined) setMapLink(next.mapLink);
+              }}
+            />
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
               <div className="rounded-xl border border-[#262626] bg-[#0A0A0A] p-4 space-y-3">

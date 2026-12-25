@@ -12,6 +12,8 @@ import {
   isTableStationType,
 } from '../../services/integrations';
 import { BookingFlowModal } from './BookingFlowModal';
+import { CafeSingleLocationMap } from '../shared/GoogleMapComponents';
+import { buildGoogleMapsDirectionsUrl, formatDistanceKm } from '../../services/location';
 
 interface CafeProfilePageProps {
   cafe: Cafe;
@@ -19,9 +21,20 @@ interface CafeProfilePageProps {
 }
 
 export const CafeProfilePage: React.FC<CafeProfilePageProps> = ({ cafe: initialCafe, onBack }) => {
-  const { db, user, toggleFollowCafe, getCafeFollowerCount, submitReview, pushToast } = useApp();
+  const {
+    db,
+    user,
+    toggleFollowCafe,
+    getCafeFollowerCount,
+    submitReview,
+    pushToast,
+    playerLocation,
+    getCafeDistanceKm,
+  } = useApp();
   const cafe = db.cafes.find((c) => c.id === initialCafe.id) || initialCafe;
   const followerCount = getCafeFollowerCount(cafe.id);
+  const distanceKm = getCafeDistanceKm(cafe);
+  const directionsUrl = buildGoogleMapsDirectionsUrl(cafe, playerLocation);
 
   const [bookingOpen, setBookingOpen] = useState(false);
   const [activePhoto, setActivePhoto] = useState(0);
@@ -153,17 +166,20 @@ export const CafeProfilePage: React.FC<CafeProfilePageProps> = ({ cafe: initialC
               <p className="flex items-start gap-2">
                 <MapPin className="w-4 h-4 shrink-0 text-[#FF8A00]" />
                 <span>
-                  {cafe.address}, {cafe.city}
-                  {cafe.mapLink && (
-                    <a
-                      href={cafe.mapLink}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-0.5 text-[#22D3EE] hover:underline ml-1"
-                    >
-                      Map <ExternalLink className="w-3 h-3" />
-                    </a>
+                  {[cafe.address, cafe.area, cafe.city].filter(Boolean).join(', ')}
+                  {distanceKm !== null && (
+                    <span className="ml-1.5 font-mono font-semibold text-[#22D3EE]">
+                      · {formatDistanceKm(distanceKm)}
+                    </span>
                   )}
+                  <a
+                    href={directionsUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-0.5 text-[#22D3EE] hover:underline ml-1.5 font-semibold"
+                  >
+                    Directions <ExternalLink className="w-3 h-3" />
+                  </a>
                 </span>
               </p>
               <p className="flex items-center gap-2">
@@ -225,6 +241,9 @@ export const CafeProfilePage: React.FC<CafeProfilePageProps> = ({ cafe: initialC
           </div>
         </div>
       </div>
+
+      {/* Location & Directions Interactive Map */}
+      <CafeSingleLocationMap cafe={cafe} playerLocation={playerLocation} />
 
       {/* Slot Rates, Hardware Specs & Games */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
